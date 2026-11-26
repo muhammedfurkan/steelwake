@@ -46,6 +46,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 * MySQL, SeaORM, GraphQL and gRPC adapters are not provided; there are no external AI adapters.
 * Storage was verified against `rclone serve s3`, RustFS, SeaweedFS and Garage (not Amazon S3, R2 or MinIO); email against `mailpit` and one real SMTP
   provider (one message accepted over STARTTLS; inbox delivery not confirmed by the test); OpenID Connect against a protocol double and Dex's mock connector (no production provider).
-* Verified on macOS arm64 and Linux aarch64. Windows and x86_64 have not been run; the CI workflows have not run on GitHub.
+* Verified on macOS arm64 and Linux aarch64. CI (GitHub Actions) ran green on Linux (container gate with PostgreSQL, Redis, rclone, mailpit), macOS and Windows on x86_64 for the commit that added ADR 0027; the Windows job needed a fix to the MCP sandbox environment first. Windows has only been exercised through that CI job (the crates that need no external service).
 * No rate limiting, no token revocation, only short libFuzzer smoke runs, no independent security review.
 * MSRV 1.85 is checked for the libraries (the CLI is excluded).
