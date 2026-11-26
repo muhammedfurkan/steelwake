@@ -96,8 +96,9 @@ impl Redactor {
     }
 }
 
-/// The only variables a child `cargo` inherits. Everything else (cloud keys, tokens, cookies) is dropped.
-const ENV_ALLOWLIST: [&str; 14] = [
+/// The only variables a child `cargo` inherits; everything else (cloud keys, tokens, cookies) is dropped. None of these is a secret: the toolchain locations, the temp directory and, on Windows, what the
+/// MSVC linker and the C runtime need to run at all (`link.exe` cannot find its libraries without `LIB`).
+const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
     "CARGO_HOME",
@@ -112,6 +113,21 @@ const ENV_ALLOWLIST: [&str; 14] = [
     "DEVELOPER_DIR",
     "SDKROOT",
     "TERM",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LIB",
+    "LIBPATH",
+    "INCLUDE",
+    "VCINSTALLDIR",
+    "VSINSTALLDIR",
+    "VCToolsInstallDir",
+    "WindowsSdkDir",
+    "WindowsSdkVersion",
+    "UniversalCRTSdkDir",
+    "UCRTVersion",
 ];
 
 /// Captured output of a bounded command.
