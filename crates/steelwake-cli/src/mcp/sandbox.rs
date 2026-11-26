@@ -49,6 +49,9 @@ const MIN_SECRET_LEN: usize = 6;
 pub(crate) struct Redactor {
     secrets: Vec<String>,
     root: Option<String>,
+    /// The project path as the file system reports it (symlinks and short names resolved, no `\\?\` prefix): a child's
+    /// own paths use this form, which can differ from the one the server was started with (8.3 names on Windows).
+    resolved_root: Option<String>,
     home: Option<String>,
 }
 
@@ -68,6 +71,11 @@ impl Redactor {
         Self {
             secrets,
             root: Some(root.to_string_lossy().into_owned()),
+            resolved_root: root.canonicalize().ok().map(|p| {
+                let text = p.to_string_lossy().into_owned();
+                text.strip_prefix(r"\\?\")
+                    .map_or(text.clone(), str::to_owned)
+            }),
             home: std::env::var("HOME").ok().filter(|h| h.len() > 3),
         }
     }
@@ -77,6 +85,7 @@ impl Redactor {
         Self {
             secrets: secrets.iter().map(|s| (*s).to_owned()).collect(),
             root: None,
+            resolved_root: None,
             home: None,
         }
     }
@@ -86,7 +95,7 @@ impl Redactor {
         for secret in &self.secrets {
             out = out.replace(secret.as_str(), "[REDACTED]");
         }
-        if let Some(root) = &self.root {
+        for root in [&self.root, &self.resolved_root].into_iter().flatten() {
             out = out.replace(root.as_str(), "<project>");
         }
         if let Some(home) = &self.home {
@@ -336,6 +345,7 @@ mod tests {
         let real = Redactor {
             secrets: vec![],
             root: Some("/work/app".into()),
+            resolved_root: None,
             home: Some("/home/me".into()),
         };
         assert_eq!(
