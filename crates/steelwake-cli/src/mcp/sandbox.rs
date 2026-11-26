@@ -97,7 +97,7 @@ impl Redactor {
 }
 
 /// The only variables a child `cargo` inherits; everything else (cloud keys, tokens, cookies) is dropped. None of these is a secret: the toolchain locations, the temp directory and, on Windows, what the
-/// MSVC linker and the C runtime need to run at all (`link.exe` cannot find its libraries without `LIB`).
+/// MSVC linker and the C runtime need to run at all (Rust locates the MSVC linker through `vswhere` under `ProgramFiles(x86)`, and without it falls back to whatever `link` is on `PATH`).
 const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -114,6 +114,16 @@ const ENV_ALLOWLIST: &[&str] = &[
     "SDKROOT",
     "TERM",
     "SystemRoot",
+    "WINDIR",
+    "ComSpec",
+    "PATHEXT",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
     "SYSTEMROOT",
     "TEMP",
     "TMP",
