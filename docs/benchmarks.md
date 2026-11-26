@@ -90,3 +90,43 @@ about 1.3 µs of user CPU per request (about 3.6–4.1 µs against about 2.1 µs
 `422` route is the weakest in the default runtime (0.80× and 0.70×) and has not been isolated further. Kernel time (about 9–12 µs per
 request) is the same for every server and dominates, so the differences above are a few percent of the total.
 Data and environment: `benchmarks/results/2026-11-26-linux-epyc-2/` (`standard/`, `server-bound/`).
+
+### After the second round (ADR 0028)
+
+Same VM, same protocol, after [ADR 0028](adr/0028-error-path-and-connection-state.md): one-pass error rendering, connection state built on first access and a smaller handler
+future. Median of 5 runs of 8 s, quotient to raw Hyper on the default multi-threaded runtime; thread-per-core rows use one single-threaded runtime
+per worker.
+
+![Requests per second by route and framework on Linux, after ADR 0028](assets/benchmarks-throughput-linux3.svg)
+
+*Standard setup* (4 server workers on 4 pinned vCPUs, 64 connections). The load generator is the limit (about 190k req/s), so differences of a
+few percent are noise:
+
+| Server | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 0.97× | 0.95× | 1.00× | 0.99× | 0.96× | 0.98× |
+| Axum 0.8 | 0.97× | 0.95× | 0.94× | 0.96× | 0.95× | 0.98× |
+| Actix Web 4.20 | 0.99× | 0.98× | 0.99× | 1.01× | 1.01× | 0.99× |
+| **Steelwake** | 0.99× | 0.94× | 0.97× | 0.97× | 0.91× | 0.96× |
+| **Steelwake, thread-per-core** | 0.98× | 0.99× | 0.97× | 1.01× | 0.98× | 0.93× |
+
+*Server-bound setup* (2 server workers on 2 pinned vCPUs, load generator with 6 threads on 6 others, 96 connections):
+
+| Server | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.09× | 1.13× | 1.16× | 1.16× | 1.11× | 1.17× |
+| Axum 0.8 | 0.84× | 0.82× | 0.81× | 0.90× | 0.84× | 0.97× |
+| Actix Web 4.20 | 1.05× | 1.01× | 0.97× | 1.09× | 1.04× | 1.12× |
+| **Steelwake** | 0.94× | 0.86× | 0.83× | 0.93× | 0.79× | 0.95× |
+| **Steelwake, thread-per-core** | 1.01× | 0.98× | 1.02× | 1.11× | 0.92× | 1.07× |
+
+Compared with ADR 0027, in the server-bound setup Steelwake went from 0.70–0.92× to **0.79–0.95×** of raw Hyper by default and from
+0.82–1.05× to **0.92–1.11×** in thread-per-core mode. In thread-per-core mode it is ahead of Axum on every route (1.09–1.26×), level with or ahead of
+the multi-threaded raw Hyper on four of six routes, and within 0.88–1.05× of Actix. **The goal of at most 5 % overhead against raw Hyper, and of
+beating Hyper and Actix, is still not met**: a bare thread-per-core Hyper is at 1.09–1.17× of the multi-threaded one and Steelwake in the same
+layout is at 0.83–0.96× of it; the default runtime is at 0.79–0.95× of Hyper. The `422` route is the weakest (0.79× and 0.92×); part of that is
+behaviour, not inefficiency: Steelwake returns an RFC 9457 problem document with the request ID, the other applications an empty body. Kernel
+time (about 9–10 µs per request) is identical for every server; the remaining difference is about 4 000 user-space instructions per request
+(ADR 0028). Data and environment: `benchmarks/results/2026-11-27-linux-epyc-3/` (`standard/`, `server-bound/`).

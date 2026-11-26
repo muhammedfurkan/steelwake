@@ -1,0 +1,490 @@
+== 2026-11-26T21:58:56Z load: 5.72 5.84 5.57
+    PID %CPU COMMAND
+2931301  200 python3
+ 769724 19.9 MainThread
+2931241 15.7 postgres
+2930790  3.1 postgres
+2930065  2.6 postgres
+== 2026-11-26T21:59:26Z load: 5.09 5.68 5.52
+    PID %CPU COMMAND
+2931472  357 loadgen
+2931344  179 axum-app
+ 769724 19.9 MainThread
+2931241  7.1 postgres
+2930065  2.8 postgres
+== 2026-11-26T21:59:56Z load: 5.39 5.69 5.53
+    PID %CPU COMMAND
+2931759  358 loadgen
+2931344  176 axum-app
+2931783  100 ps
+ 769724 19.9 MainThread
+2931241  8.8 postgres
+== 2026-11-26T22:00:26Z load: 5.38 5.65 5.52
+    PID %CPU COMMAND
+2931895  373 loadgen
+2931967  200 ps
+2931825  187 actix-app
+ 769724 19.9 MainThread
+2931241  7.2 postgres
+== 2026-11-26T22:00:56Z load: 5.07 5.55 5.49
+    PID %CPU COMMAND
+2932151  384 loadgen
+2931825  179 actix-app
+ 769724 19.9 MainThread
+2932053 10.7 postgres
+2931241  5.9 postgres
+== 2026-11-26T22:01:26Z load: 4.39 5.34 5.42
+    PID %CPU COMMAND
+2932359  183 steelwake-app
+2932440  100 ps
+ 769724 19.9 MainThread
+2932053  4.2 postgres
+2932434  1.5 postgres
+== 2026-11-26T22:01:56Z load: 4.15 5.19 5.37
+    PID %CPU COMMAND
+2932625  383 loadgen
+2932359  182 steelwake-app
+ 769724 19.9 MainThread
+2932434  2.1 postgres
+2932435  1.2 postgres
+== 2026-11-26T22:02:26Z load: 4.23 5.14 5.35
+    PID %CPU COMMAND
+2932862  382 loadgen
+2932857  193 hyper-raw
+ 769724 19.9 MainThread
+2932699  1.5 postgres
+2932434  1.2 postgres
+== 2026-11-26T22:02:56Z load: 4.55 5.12 5.34
+    PID %CPU COMMAND
+2933048  364 loadgen
+2932857  180 hyper-raw
+ 769724 19.9 MainThread
+2932699  1.6 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:03:26Z load: 4.67 5.10 5.32
+    PID %CPU COMMAND
+2933252  368 loadgen
+2932857  177 hyper-raw
+ 769724 19.9 MainThread
+2933152  4.7 postgres
+2932699  1.1 postgres
+== 2026-11-26T22:03:56Z load: 4.75 5.07 5.31
+    PID %CPU COMMAND
+2933549  212 loadgen
+2933331  174 steelwake-app
+ 769724 19.9 MainThread
+2933152  2.6 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:04:26Z load: 4.91 5.08 5.30
+    PID %CPU COMMAND
+2933685  349 loadgen
+2933331  178 steelwake-app
+ 769724 19.9 MainThread
+2933152  2.4 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:04:56Z load: 4.42 4.96 5.25
+    PID %CPU COMMAND
+2933989  405 loadgen
+2933844  181 hyper-raw-tpc
+ 769724 19.9 MainThread
+2933942  2.5 postgres
+2933152  2.1 postgres
+== 2026-11-26T22:05:26Z load: 5.09 5.06 5.28
+    PID %CPU COMMAND
+2934119  390 loadgen
+2934192  200 ps
+2933844  183 hyper-raw-tpc
+ 769724 19.9 MainThread
+2933942  6.1 postgres
+== 2026-11-26T22:05:56Z load: 4.53 4.93 5.23
+    PID %CPU COMMAND
+2934384  371 loadgen
+2934380  194 hyper-raw
+ 769724 19.9 MainThread
+2933942  3.3 postgres
+2933941  2.4 postgres
+== 2026-11-26T22:06:26Z load: 4.56 4.90 5.21
+    PID %CPU COMMAND
+2934619  369 loadgen
+2934631  200 ps
+2934380  174 hyper-raw
+ 769724 19.9 MainThread
+2933941  2.8 postgres
+== 2026-11-26T22:06:56Z load: 5.28 5.04 5.24
+    PID %CPU COMMAND
+2934750  384 loadgen
+2934380  177 hyper-raw
+2934876  100 ps
+ 769724 19.9 MainThread
+2933941  2.8 postgres
+== 2026-11-26T22:07:26Z load: 4.46 4.86 5.18
+    PID %CPU COMMAND
+2935034  398 loadgen
+2934887  179 hyper-raw-tpc
+ 769724 19.9 MainThread
+2933941  2.7 postgres
+2933942  2.2 postgres
+== 2026-11-26T22:07:56Z load: 4.57 4.86 5.17
+    PID %CPU COMMAND
+2934887  181 hyper-raw-tpc
+2935295  100 ps
+ 769724 19.9 MainThread
+2935099  4.9 postgres
+2933941  3.4 postgres
+== 2026-11-26T22:08:26Z load: 4.99 4.93 5.18
+    PID %CPU COMMAND
+2935427  347 loadgen
+2935373  180 axum-app
+ 769724 19.9 MainThread
+2935099  3.6 postgres
+2933941  3.2 postgres
+== 2026-11-26T22:08:56Z load: 4.85 4.92 5.17
+    PID %CPU COMMAND
+2935674  332 loadgen
+2935373  175 axum-app
+ 769724 19.9 MainThread
+2935099  3.3 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:09:26Z load: 4.82 4.91 5.16
+    PID %CPU COMMAND
+2935843  366 loadgen
+2935839  195 steelwake-app
+ 769724 19.9 MainThread
+2935099  2.5 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:09:56Z load: 4.47 4.84 5.13
+    PID %CPU COMMAND
+2936049  358 loadgen
+2935839  176 steelwake-app
+ 769724 19.9 MainThread
+2936093  5.8 sshd
+2936047  3.1 postgres
+== 2026-11-26T22:10:27Z load: 4.80 4.88 5.13
+    PID %CPU COMMAND
+2935839  177 steelwake-app
+2936348  100 ps
+ 769724 19.9 MainThread
+2935099  2.6 postgres
+2936047  2.5 postgres
+== 2026-11-26T22:10:57Z load: 4.86 4.87 5.12
+    PID %CPU COMMAND
+2936480  394 loadgen
+2936536  300 ps
+2936351  181 steelwake-app
+ 769724 19.9 MainThread
+2936047  3.0 postgres
+== 2026-11-26T22:11:27Z load: 4.39 4.77 5.08
+    PID %CPU COMMAND
+2936771  382 loadgen
+2936351  177 steelwake-app
+ 769724 19.9 MainThread
+2936047  3.0 postgres
+2935099  2.1 postgres
+== 2026-11-26T22:11:57Z load: 4.59 4.79 5.08
+    PID %CPU COMMAND
+2936904  389 loadgen
+2936824  185 actix-app
+2936969  100 ps
+ 769724 19.9 MainThread
+2935099  2.4 postgres
+== 2026-11-26T22:12:27Z load: 4.06 4.65 5.02
+    PID %CPU COMMAND
+2937171  385 loadgen
+2936824  179 actix-app
+ 769724 19.9 MainThread
+2935099  2.2 postgres
+2936794  1.0 postgres
+== 2026-11-26T22:12:57Z load: 4.87 4.79 5.06
+    PID %CPU COMMAND
+2937331  371 loadgen
+2937327  195 axum-app
+ 769724 19.9 MainThread
+2937216  3.5 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:13:27Z load: 4.42 4.67 5.00
+    PID %CPU COMMAND
+2937595  341 loadgen
+2937649  200 ps
+2937327  177 axum-app
+ 769724 19.9 MainThread
+2937216  2.4 postgres
+== 2026-11-26T22:13:57Z load: 4.82 4.74 5.02
+    PID %CPU COMMAND
+ 769724 19.9 MainThread
+2937215  2.3 postgres
+1307233  0.9 redis-server
+2931301  0.5 python3
+ 521434  0.2 systemd-resolve
+== 2026-11-26T22:14:27Z load: 4.44 4.67 4.98
+    PID %CPU COMMAND
+2938011  386 loadgen
+2937826  183 steelwake-app
+ 769724 19.9 MainThread
+2937215  2.2 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:14:57Z load: 3.98 4.54 4.93
+    PID %CPU COMMAND
+2938213  398 loadgen
+2937826  179 steelwake-app
+ 769724 19.9 MainThread
+1307233  0.9 redis-server
+2931301  0.5 python3
+== 2026-11-26T22:15:27Z load: 4.20 4.53 4.92
+    PID %CPU COMMAND
+2938442  373 loadgen
+2938360  184 steelwake-app
+ 769724 19.9 MainThread
+2938281  9.4 postgres
+2938473  3.6 postgres
+== 2026-11-26T22:15:57Z load: 4.31 4.52 4.90
+    PID %CPU COMMAND
+2938647  360 loadgen
+2938360  177 steelwake-app
+ 769724 19.9 MainThread
+2938473  4.4 postgres
+2938278  3.0 postgres
+== 2026-11-26T22:16:27Z load: 4.52 4.55 4.90
+    PID %CPU COMMAND
+2938936  200 ps
+2938859  186 actix-app
+ 769724 19.9 MainThread
+2938278  3.7 postgres
+2938472  2.2 postgres
+== 2026-11-26T22:16:57Z load: 4.75 4.61 4.91
+    PID %CPU COMMAND
+2939067  370 loadgen
+2938859  181 actix-app
+ 769724 19.9 MainThread
+2938961 12.2 postgres
+2938278  3.3 postgres
+== 2026-11-26T22:17:27Z load: 4.12 4.48 4.86
+    PID %CPU COMMAND
+2939330  404 loadgen
+2939326  192 hyper-raw
+ 769724 19.9 MainThread
+2938961  9.8 postgres
+2938472  5.7 postgres
+== 2026-11-26T22:17:57Z load: 5.18 4.69 4.91
+    PID %CPU COMMAND
+2939486  372 loadgen
+2939326  180 hyper-raw
+ 769724 19.9 MainThread
+2938961 11.6 postgres
+2938472  5.1 postgres
+== 2026-11-26T22:18:27Z load: 4.20 4.49 4.84
+    PID %CPU COMMAND
+2939748  366 loadgen
+2939326  177 hyper-raw
+ 769724 19.9 MainThread
+2938961  8.7 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:18:57Z load: 4.37 4.49 4.83
+    PID %CPU COMMAND
+2939826  181 hyper-raw-tpc
+ 769724 19.9 MainThread
+2938961  6.9 postgres
+1307233  0.9 redis-server
+2931301  0.5 python3
+== 2026-11-26T22:19:27Z load: 4.24 4.45 4.80
+    PID %CPU COMMAND
+2940166  391 loadgen
+2939826  181 hyper-raw-tpc
+ 769724 19.9 MainThread
+1307233  0.9 redis-server
+2931301  0.5 python3
+== 2026-11-26T22:19:57Z load: 3.98 4.37 4.77
+    PID %CPU COMMAND
+2940373  374 loadgen
+2940314  181 steelwake-app
+ 769724 19.9 MainThread
+1307233  0.9 redis-server
+2931301  0.5 python3
+== 2026-11-26T22:20:27Z load: 4.42 4.44 4.78
+    PID %CPU COMMAND
+2940590  383 loadgen
+2940314  183 steelwake-app
+ 769724 19.9 MainThread
+2940430  5.2 postgres
+2940425  2.3 postgres
+== 2026-11-26T22:20:57Z load: 4.94 4.55 4.80
+    PID %CPU COMMAND
+2940802  418 loadgen
+2940797  199 hyper-raw-tpc
+ 769724 19.9 MainThread
+2940780  6.6 postgres
+2940430  3.5 postgres
+== 2026-11-26T22:21:27Z load: 5.02 4.61 4.81
+    PID %CPU COMMAND
+2941058  403 loadgen
+2940797  178 hyper-raw-tpc
+ 769724 19.9 MainThread
+2940780  4.3 postgres
+2940430  3.4 postgres
+== 2026-11-26T22:21:57Z load: 4.68 4.58 4.80
+    PID %CPU COMMAND
+2941212  396 loadgen
+2940797  180 hyper-raw-tpc
+ 769724 19.9 MainThread
+2941105  3.3 postgres
+2940730  2.9 postgres
+== 2026-11-26T22:22:27Z load: 5.00 4.67 4.82
+    PID %CPU COMMAND
+2941474  341 loadgen
+2941287  176 axum-app
+ 769724 19.9 MainThread
+2941105  2.8 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:22:57Z load: 4.94 4.69 4.82
+    PID %CPU COMMAND
+2941631  378 loadgen
+2941287  179 axum-app
+ 769724 19.9 MainThread
+2941105  2.2 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:23:27Z load: 4.60 4.62 4.80
+    PID %CPU COMMAND
+2941904  396 loadgen
+2941761  180 hyper-raw
+2941929  100 ps
+ 769724 19.9 MainThread
+2941820  6.5 postgres
+== 2026-11-26T22:23:57Z load: 4.96 4.71 4.82
+    PID %CPU COMMAND
+2942102  379 loadgen
+2941761  175 hyper-raw
+ 769724 19.9 MainThread
+2941820  4.1 postgres
+2941819  1.6 postgres
+== 2026-11-26T22:24:27Z load: 4.70 4.68 4.81
+    PID %CPU COMMAND
+2942309  390 loadgen
+2942300  195 steelwake-app
+2942345  100 ps
+ 769724 19.9 MainThread
+2941820  3.8 postgres
+== 2026-11-26T22:24:57Z load: 4.45 4.63 4.79
+    PID %CPU COMMAND
+2942518  335 loadgen
+2942300  177 steelwake-app
+ 769724 19.9 MainThread
+2941820  3.2 postgres
+2941819  2.6 postgres
+== 2026-11-26T22:25:27Z load: 4.37 4.60 4.78
+    PID %CPU COMMAND
+2942300  178 steelwake-app
+2942787  100 ps
+ 769724 19.9 MainThread
+2942584  3.2 postgres
+2941820  2.9 postgres
+== 2026-11-26T22:25:57Z load: 4.08 4.50 4.74
+    PID %CPU COMMAND
+2942946  371 loadgen
+2942816  182 actix-app
+ 769724 19.9 MainThread
+2942415  1.9 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:26:27Z load: 4.71 4.61 4.77
+    PID %CPU COMMAND
+2943210  390 loadgen
+2942816  178 actix-app
+ 769724 19.9 MainThread
+2943011  2.5 postgres
+2942966  2.4 postgres
+== 2026-11-26T22:26:57Z load: 5.01 4.68 4.78
+    PID %CPU COMMAND
+2943367  398 loadgen
+2943286  185 steelwake-app
+2943404  100 ps
+ 769724 19.9 MainThread
+2943011  2.2 postgres
+== 2026-11-26T22:27:27Z load: 5.41 4.82 4.83
+    PID %CPU COMMAND
+2943571  381 loadgen
+2943286  179 steelwake-app
+ 769724 19.9 MainThread
+2942966  3.9 postgres
+2942415  2.4 postgres
+== 2026-11-26T22:27:57Z load: 5.18 4.84 4.83
+    PID %CPU COMMAND
+2943786  392 loadgen
+2943781  199 actix-app
+2943832  100 ps
+ 769724 19.9 MainThread
+2942966  3.0 postgres
+== 2026-11-26T22:28:28Z load: 5.54 4.95 4.87
+    PID %CPU COMMAND
+2943994  369 loadgen
+2944042  200 ps
+2943781  181 actix-app
+2944038  104 landscape-sysin
+ 769724 19.9 MainThread
+== 2026-11-26T22:28:58Z load: 5.41 4.97 4.88
+    PID %CPU COMMAND
+ 769724 19.9 MainThread
+2943805  1.6 postgres
+2942964  1.5 postgres
+1307233  0.9 redis-server
+2931301  0.5 python3
+== 2026-11-26T22:29:28Z load: 4.85 4.88 4.85
+    PID %CPU COMMAND
+2944418  347 loadgen
+2944260  180 steelwake-app
+2944454  100 ps
+ 769724 19.9 MainThread
+2942964  1.4 postgres
+== 2026-11-26T22:29:58Z load: 4.43 4.79 4.83
+    PID %CPU COMMAND
+2944680  396 loadgen
+2944260  177 steelwake-app
+ 769724 19.9 MainThread
+2943805  1.1 postgres
+1307233  0.9 redis-server
+== 2026-11-26T22:30:28Z load: 4.20 4.71 4.80
+    PID %CPU COMMAND
+2944842  392 loadgen
+2944764  184 hyper-raw
+ 769724 19.9 MainThread
+2944761  5.3 postgres
+2944760  2.9 postgres
+== 2026-11-26T22:30:58Z load: 4.90 4.82 4.83
+    PID %CPU COMMAND
+2945100  368 loadgen
+2944764  178 hyper-raw
+ 769724 19.9 MainThread
+2944761  2.9 postgres
+2944760  2.3 postgres
+== 2026-11-26T22:31:28Z load: 4.91 4.85 4.84
+    PID %CPU COMMAND
+2945306  437 loadgen
+2945252  177 hyper-raw-tpc
+ 769724 19.9 MainThread
+2945288  2.9 postgres
+2944760  2.2 postgres
+== 2026-11-26T22:31:58Z load: 5.06 4.91 4.86
+    PID %CPU COMMAND
+2945516  382 loadgen
+2945252  182 hyper-raw-tpc
+ 769724 19.9 MainThread
+2945288  2.1 postgres
+2943805  1.6 postgres
+== 2026-11-26T22:32:28Z load: 4.74 4.85 4.85
+    PID %CPU COMMAND
+2945716  383 loadgen
+2945712  195 axum-app
+ 769724 19.9 MainThread
+2945724  3.9 postgres
+2943805  1.7 postgres
+== 2026-11-26T22:32:58Z load: 4.76 4.85 4.85
+    PID %CPU COMMAND
+2945712  180 axum-app
+ 769724 19.9 MainThread
+2943805  1.7 postgres
+1307233  0.9 redis-server
+2945724  0.6 postgres
+== 2026-11-26T22:33:28Z load: 4.97 4.88 4.86
+    PID %CPU COMMAND
+2946138  364 loadgen
+2945712  178 axum-app
+ 769724 19.9 MainThread
+2946092  2.9 postgres
+2946089  1.8 postgres

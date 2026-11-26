@@ -41,3 +41,4 @@ Aşağıdaki sayfalar yalnızca İngilizce olarak var. Bağlantılar İngilizce 
 * [ADR 0025 — Name, trademark, package and domain review](../adr/0025-name-review.html)
 * [ADR 0026 — Rename the framework from "Gunwale" to "Steelwake"](../adr/0026-rename-to-steelwake.html)
 * [ADR 0027 — Request-path performance](../adr/0027-request-path-performance.html)
+* [ADR 0028 — Error path, connection state and what did not help](../adr/0028-error-path-and-connection-state.html)
