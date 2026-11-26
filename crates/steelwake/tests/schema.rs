@@ -300,17 +300,18 @@ struct Clash {
 
 #[test]
 fn two_types_with_one_schema_name_are_a_reported_collision() {
-    let mut cx = SchemaContext::new();
-    let _ = Clash::schema(&mut cx);
-    let errors = cx.finish().unwrap_err();
-    assert!(errors[0].contains("both named `Address`"), "{errors:?}");
-
     #[derive(Deserialize, Schema)]
     #[schema(name = "OtherAddress")]
     struct Renamed {
         #[allow(dead_code)]
         line: String,
     }
+
+    let mut cx = SchemaContext::new();
+    let _ = Clash::schema(&mut cx);
+    let errors = cx.finish().unwrap_err();
+    assert!(errors[0].contains("both named `Address`"), "{errors:?}");
+
     let mut cx = SchemaContext::new();
     let _ = Renamed::schema(&mut cx);
     let _ = Address::schema(&mut cx);

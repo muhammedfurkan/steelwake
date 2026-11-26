@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use http::header::{ALLOW, CONTENT_LENGTH};
+use http::header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE};
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
 use http_body::Body;
@@ -152,7 +152,7 @@ struct RouteInput {
 
 /// Renders a pending error into a problem+json response; a no-op for ordinary responses.
 pub(crate) fn render(mut response: Response, request_id: &str, config: &ServerConfig) -> Response {
-    if let Some(error) = response.take_error() {
+    if let Some(mut error) = response.take_error() {
         if error.status().is_server_error() {
             tracing::error!(
                 request_id = %request_id,
@@ -169,11 +169,18 @@ pub(crate) fn render(mut response: Response, request_id: &str, config: &ServerCo
                 "request rejected"
             );
         }
-        let (headers, body) = error.render(request_id, config.expose_error_causes);
+        let body = error.render_body(request_id, config.expose_error_causes);
+        let status = error.status();
         let inner = response.parts_mut();
-        *inner.status_mut() = error.status();
-        inner.headers_mut().clear();
-        inner.headers_mut().extend(headers);
+        *inner.status_mut() = status;
+        // The error owns its extra headers (Allow, Retry-After, WWW-Authenticate, ...): move the map instead of
+        // cloning it and copying it over. Replacing the response's map also drops whatever it held, as `clear` did.
+        let headers = inner.headers_mut();
+        *headers = error.take_headers();
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
         *inner.body_mut() = HttpBody::from_bytes(body);
     }
     response
@@ -361,12 +368,7 @@ async fn pipeline(
     request_id: &Arc<str>,
     body: HttpBody,
 ) -> Response {
-    let head = RequestHead {
-        parts,
-        params,
-        core: Arc::clone(core),
-        request_id: Arc::clone(request_id),
-    };
+    let head = RequestHead::new(parts, params, Arc::clone(core), Arc::clone(request_id));
     let forwarded = if core.hooks.on_request.is_empty() {
         Ok(head)
     } else {

@@ -132,12 +132,17 @@ async fn remove(Service(store): Service<UserStore>, Path(id): Path<u64>) -> Resu
     }
 }
 
-/// OpenAPI options for this API.
+/// `OpenAPI` options for this API.
 pub fn openapi_options() -> openapi::OpenApiOptions {
     openapi::OpenApiOptions::new("Users API", "1.0.0")
 }
 
 /// Builds the CRUD application.
+///
+/// # Errors
+///
+/// Returns an error if the user store provider or one of the routes cannot be registered
+/// (for example a duplicate provider or a conflicting route).
 pub fn app() -> Result<App> {
     let mut app = App::new();
     app.provide(UserStore::default())?;

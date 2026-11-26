@@ -1,5 +1,5 @@
 //! The adapter against an S3-compatible service *other than* `rclone serve s3`, started by the person running the test
-//! (see `scripts/external-s3.sh`: SeaweedFS and Garage in Docker). Opt-in: the test is `#[ignore]`d, so it shows up as
+//! (see `scripts/external-s3.sh`: `SeaweedFS` and Garage in Docker). Opt-in: the test is `#[ignore]`d, so it shows up as
 //! ignored (never as passed) unless run with `--ignored`, and then it **fails** when the variables are missing.
 //!
 //! Variables: `STEELWAKE_EXTERNAL_S3_ENDPOINT` (loopback `http://127.0.0.1:PORT`), `STEELWAKE_EXTERNAL_S3_BUCKET` (must exist),
@@ -51,6 +51,10 @@ fn config(secret_override: Option<&str>) -> StorageConfig {
 
 #[tokio::test]
 #[ignore = "needs a running S3-compatible service: scripts/external-s3.sh"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "an ordered conformance run against one real S3-compatible service; the steps depend on each other and splitting would repeat the setup"
+)]
 async fn conformance_against_an_external_s3_service() {
     let label = std::env::var("STEELWAKE_EXTERNAL_S3_LABEL").unwrap_or_else(|_| "external".into());
     let store = Storage::connect(&config(None)).unwrap();

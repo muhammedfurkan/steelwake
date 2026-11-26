@@ -57,7 +57,7 @@ pub(crate) fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates a snake_case Rust module/identifier name for `make`.
+/// Validates a `snake_case` Rust module/identifier name for `make`.
 pub(crate) fn validate_module_name(name: &str) -> Result<(), String> {
     let ok = matches!(name.chars().next(), Some(c) if c.is_ascii_lowercase())
         && name

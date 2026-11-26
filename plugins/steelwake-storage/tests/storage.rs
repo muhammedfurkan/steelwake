@@ -1,4 +1,4 @@
-//! The S3 adapter against a real, disposable S3-compatible server (`rclone serve s3`, which verifies SigV4 signatures) and
+//! The S3 adapter against a real, disposable S3-compatible server (`rclone serve s3`, which verifies `SigV4` signatures) and
 //! against fault-injecting proxies in front of it. These tests fail, they do not skip, when `rclone` is missing.
 
 #![allow(missing_docs)]
@@ -253,7 +253,13 @@ fn keys_are_validated_before_anything_else() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of invalid configurations checked in a single loop; splitting it would scatter the table"
+)]
 fn configuration_is_validated_and_secrets_are_redacted() {
+    type Mutation = Box<dyn Fn(&mut StorageConfig)>;
+
     let ok = || StorageConfig::new("my-bucket", "AKIA-CANARY-ID", "canary-secret-key");
     assert!(ok().validate().is_ok());
     let debug = format!("{:?}", ok().with_endpoint("https://s3.example.com"));
@@ -263,7 +269,6 @@ fn configuration_is_validated_and_secrets_are_redacted() {
     );
     assert!(debug.contains("REDACTED"));
 
-    type Mutation = Box<dyn Fn(&mut StorageConfig)>;
     let cases: Vec<(&str, Mutation)> = vec![
         ("storage.bucket", Box::new(|c| c.bucket = "AB".into())),
         (
@@ -515,6 +520,10 @@ async fn invalid_input_fails_locally_without_touching_the_network() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a single scenario that shares one expensive fixture across its steps; splitting it would repeat the setup"
+)]
 async fn upload_and_download_limits_are_enforced_and_leave_nothing_behind() {
     let server = server();
     let mut config = config(&server);
@@ -912,6 +921,10 @@ fn jiff_now() -> i64 {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a single scenario that shares one expensive fixture across its steps; splitting it would repeat the setup"
+)]
 async fn signed_upload_urls_bind_the_content_hash_and_type() {
     let server = server();
     let store = storage(&server);

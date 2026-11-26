@@ -1,4 +1,4 @@
-//! TypeScript types and a `fetch` client generated from the OpenAPI document this crate produces.
+//! TypeScript types and a `fetch` client generated from the `OpenAPI` document this crate produces.
 //!
 //! Supported subset: JSON bodies, path/query parameters, `$ref` components, objects, arrays,
 //! string enums, nullable types and string-keyed maps. Anything else (a schema that accepts any
@@ -98,7 +98,7 @@ impl Gen {
             Some("string") => match schema.get("enum").and_then(Value::as_array) {
                 Some(values) => values
                     .iter()
-                    .map(|v| v.to_string())
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(" | "),
                 None => "string".to_owned(),
@@ -162,7 +162,12 @@ impl Gen {
     }
 }
 
-/// Generates `client.ts` from an OpenAPI 3.1 document produced by [`crate::openapi::generate`].
+/// Generates `client.ts` from an `OpenAPI` 3.1 document produced by [`crate::openapi::generate`].
+///
+/// # Errors
+///
+/// Returns a description of the problem if the document has no `components.schemas` object, or a
+/// documented operation has no `operationId`.
 pub fn typescript(openapi: &Value) -> Result<TsOutput, String> {
     let mut g = Gen {
         warnings: Vec::new(),
@@ -180,6 +185,24 @@ pub fn typescript(openapi: &Value) -> Result<TsOutput, String> {
     let schemas = openapi["components"]["schemas"]
         .as_object()
         .ok_or("document has no components.schemas")?;
+    write_schema_types(&mut g, schemas, &mut out);
+
+    out.push_str(PRELUDE);
+
+    let operations = collect_operations(openapi)?;
+
+    for (id, method, path, op) in operations {
+        write_operation(&mut g, &mut out, &id, &method, &path, op);
+    }
+    out.push_str("}\n");
+    Ok(TsOutput {
+        code: out,
+        warnings: g.warnings,
+    })
+}
+
+/// Writes one `export interface` (an object with properties) or `export type` per component schema.
+fn write_schema_types(g: &mut Gen, schemas: &serde_json::Map<String, Value>, out: &mut String) {
     for (name, schema) in schemas {
         let name_ts = ident(name);
         let at = format!("components.schemas.{name}");
@@ -207,9 +230,10 @@ pub fn typescript(openapi: &Value) -> Result<TsOutput, String> {
             }
         }
     }
+}
 
-    out.push_str(PRELUDE);
-
+/// The documented operations as (operation ID, upper-case method, path, operation), sorted by ID.
+fn collect_operations(openapi: &Value) -> Result<Vec<(String, String, String, &Value)>, String> {
     let mut operations: Vec<(String, String, String, &Value)> = Vec::new();
     for (path, item) in openapi["paths"].as_object().into_iter().flatten() {
         for (method, op) in item.as_object().into_iter().flatten() {
@@ -224,114 +248,112 @@ pub fn typescript(openapi: &Value) -> Result<TsOutput, String> {
         }
     }
     operations.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(operations)
+}
 
-    for (id, method, path, op) in operations {
-        let at = format!("operation {id}");
-        let mut path_fields = Vec::new();
-        let mut query_fields = Vec::new();
-        let mut path_expr = format!("`{}`", path.replace('`', "\\`").replace("${", "\\${"));
-        for p in op["parameters"].as_array().into_iter().flatten() {
-            let name = p["name"].as_str().unwrap_or_default();
-            let ty = g.ty(&p["schema"], &format!("{at} parameter {name}"));
-            match p["in"].as_str() {
-                Some("path") => {
-                    path_fields.push(format!("{}: {ty}", quote_key(name)));
-                    path_expr = path_expr.replace(
-                        &format!("{{{name}}}"),
-                        &format!("${{encodeURIComponent(String(args.path.{}))}}", ident(name)),
-                    );
-                    if quote_key(name) != ident(name) {
-                        g.warnings.push(format!(
-                            "{at}: path parameter `{name}` is not a valid identifier"
-                        ));
-                    }
-                }
-                Some("query") => {
-                    let optional = if p["required"].as_bool().unwrap_or(false) {
-                        ""
-                    } else {
-                        "?"
-                    };
-                    query_fields.push(format!("{}{optional}: {ty}", quote_key(name)));
-                }
-                other => g.warnings.push(format!(
-                    "{at}: unsupported parameter location {other:?}; ignored"
-                )),
-            }
-        }
-        let body_ty = op
-            .get("requestBody")
-            .and_then(|b| b["content"]["application/json"].get("schema"))
-            .map(|s| g.ty(s, &format!("{at} body")));
-        let mut args = Vec::new();
-        if !path_fields.is_empty() {
-            args.push(format!("path: {{ {} }}", path_fields.join("; ")));
-        }
-        if !query_fields.is_empty() {
-            let all_optional = query_fields.iter().all(|f| f.contains("?:"));
-            args.push(format!(
-                "query{}: {{ {} }}",
-                if all_optional { "?" } else { "" },
-                query_fields.join("; ")
-            ));
-        }
-        if let Some(b) = &body_ty {
-            args.push(format!("body: {b}"));
-        }
-        let mut success: Vec<String> = Vec::new();
-        for (status, response) in op["responses"].as_object().into_iter().flatten() {
-            if status.starts_with('2') {
-                match response["content"]["application/json"].get("schema") {
-                    Some(s) => success.push(g.ty(s, &format!("{at} response {status}"))),
-                    None => success.push("void".to_owned()),
+/// Writes one client method: its argument shape from the parameters and body, its return type from the
+/// success responses, and the `request` call.
+fn write_operation(g: &mut Gen, out: &mut String, id: &str, method: &str, path: &str, op: &Value) {
+    let at = format!("operation {id}");
+    let mut path_fields = Vec::new();
+    let mut query_fields = Vec::new();
+    let mut path_expr = format!("`{}`", path.replace('`', "\\`").replace("${", "\\${"));
+    for p in op["parameters"].as_array().into_iter().flatten() {
+        let name = p["name"].as_str().unwrap_or_default();
+        let ty = g.ty(&p["schema"], &format!("{at} parameter {name}"));
+        match p["in"].as_str() {
+            Some("path") => {
+                path_fields.push(format!("{}: {ty}", quote_key(name)));
+                path_expr = path_expr.replace(
+                    &format!("{{{name}}}"),
+                    &format!("${{encodeURIComponent(String(args.path.{}))}}", ident(name)),
+                );
+                if quote_key(name) != ident(name) {
+                    g.warnings.push(format!(
+                        "{at}: path parameter `{name}` is not a valid identifier"
+                    ));
                 }
             }
+            Some("query") => {
+                let optional = if p["required"].as_bool().unwrap_or(false) {
+                    ""
+                } else {
+                    "?"
+                };
+                query_fields.push(format!("{}{optional}: {ty}", quote_key(name)));
+            }
+            other => g.warnings.push(format!(
+                "{at}: unsupported parameter location {other:?}; ignored"
+            )),
         }
-        success.dedup();
-        let returns = if success.is_empty() {
-            "void".to_owned()
-        } else {
-            success.join(" | ")
-        };
-        let all_optional = path_fields.is_empty()
-            && body_ty.is_none()
-            && !query_fields.is_empty()
-            && query_fields.iter().all(|f| f.contains("?:"));
-        let signature = if args.is_empty() {
-            String::new()
-        } else if all_optional {
-            format!("args: {{ {} }} = {{}}, ", args.join("; "))
-        } else {
-            format!("args: {{ {} }}, ", args.join("; "))
-        };
-        if let Some(summary) = op.get("summary").and_then(Value::as_str) {
-            let _ = writeln!(out, "  /** {} */", summary.replace("*/", "* /"));
-        }
-        let _ = writeln!(
-            out,
-            "  {id}({signature}options?: RequestOptions): Promise<{returns}> {{"
-        );
-        let query_arg = if query_fields.is_empty() {
-            "undefined"
-        } else {
-            "args.query"
-        };
-        let body_arg = if body_ty.is_some() {
-            "args.body"
-        } else {
-            "undefined"
-        };
-        let _ = writeln!(
-            out,
-            "    return this.request<{returns}>(\"{method}\", {path_expr}, {query_arg}, {body_arg}, options);"
-        );
-        let _ = writeln!(out, "  }}\n");
     }
-    out.push_str("}\n");
-    Ok(TsOutput {
-        code: out,
-        warnings: g.warnings,
-    })
+    let body_ty = op
+        .get("requestBody")
+        .and_then(|b| b["content"]["application/json"].get("schema"))
+        .map(|s| g.ty(s, &format!("{at} body")));
+    let mut args = Vec::new();
+    if !path_fields.is_empty() {
+        args.push(format!("path: {{ {} }}", path_fields.join("; ")));
+    }
+    if !query_fields.is_empty() {
+        let all_optional = query_fields.iter().all(|f| f.contains("?:"));
+        args.push(format!(
+            "query{}: {{ {} }}",
+            if all_optional { "?" } else { "" },
+            query_fields.join("; ")
+        ));
+    }
+    if let Some(b) = &body_ty {
+        args.push(format!("body: {b}"));
+    }
+    let mut success: Vec<String> = Vec::new();
+    for (status, response) in op["responses"].as_object().into_iter().flatten() {
+        if status.starts_with('2') {
+            match response["content"]["application/json"].get("schema") {
+                Some(s) => success.push(g.ty(s, &format!("{at} response {status}"))),
+                None => success.push("void".to_owned()),
+            }
+        }
+    }
+    success.dedup();
+    let returns = if success.is_empty() {
+        "void".to_owned()
+    } else {
+        success.join(" | ")
+    };
+    let all_optional = path_fields.is_empty()
+        && body_ty.is_none()
+        && !query_fields.is_empty()
+        && query_fields.iter().all(|f| f.contains("?:"));
+    let signature = if args.is_empty() {
+        String::new()
+    } else if all_optional {
+        format!("args: {{ {} }} = {{}}, ", args.join("; "))
+    } else {
+        format!("args: {{ {} }}, ", args.join("; "))
+    };
+    if let Some(summary) = op.get("summary").and_then(Value::as_str) {
+        let _ = writeln!(out, "  /** {} */", summary.replace("*/", "* /"));
+    }
+    let _ = writeln!(
+        out,
+        "  {id}({signature}options?: RequestOptions): Promise<{returns}> {{"
+    );
+    let query_arg = if query_fields.is_empty() {
+        "undefined"
+    } else {
+        "args.query"
+    };
+    let body_arg = if body_ty.is_some() {
+        "args.body"
+    } else {
+        "undefined"
+    };
+    let _ = writeln!(
+        out,
+        "    return this.request<{returns}>(\"{method}\", {path_expr}, {query_arg}, {body_arg}, options);"
+    );
+    let _ = writeln!(out, "  }}\n");
 }
 
 const PRELUDE: &str = r#"export class ApiError extends Error {
@@ -426,6 +448,11 @@ pub enum WriteOutcome {
 
 /// Writes generated `content` to `path`, **never overwriting a file that does not start with
 /// [`GENERATED_MARKER`]** (or, for JSON, carry `"x-steelwake-generated": true`), so hand-written files are protected. Parent directories must exist.
+///
+/// # Errors
+///
+/// Returns an [`std::io::ErrorKind::AlreadyExists`] error when `path` exists and is not a generated
+/// file, and any other I/O error from reading or writing `path` (including a missing parent directory).
 pub fn write_generated(path: &Path, content: &str) -> std::io::Result<WriteOutcome> {
     match std::fs::read_to_string(path) {
         Ok(existing) => {

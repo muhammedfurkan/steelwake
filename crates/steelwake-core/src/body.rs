@@ -107,6 +107,11 @@ impl HttpBody {
     }
 
     /// Reads the whole body into memory, failing with `413` past `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `413` ([`AppError::payload_too_large`]) when the body exceeds `limit` bytes, and a
+    /// `BODY_READ_FAILED` error (with the transport error as its source) when reading the body fails.
     pub async fn read_to_bytes(self, limit: usize) -> Result<Bytes, AppError> {
         match self.limited(limit).collect().await {
             Ok(collected) => Ok(collected.to_bytes()),

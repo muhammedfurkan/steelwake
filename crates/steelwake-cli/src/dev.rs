@@ -102,13 +102,11 @@ async fn stop(child: &mut Option<Child>) {
     }
 }
 
-pub(crate) async fn run(
-    project: Project,
-    port: u16,
-    cargo_args: Vec<String>,
-    out: Out,
-) -> Result<(), CliError> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+/// Starts the file watcher for the project and forwards every non-ignored change to `tx`.
+fn start_watcher(
+    project: &Project,
+    tx: mpsc::UnboundedSender<PathBuf>,
+) -> Result<notify::RecommendedWatcher, CliError> {
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
             if matches!(
@@ -138,6 +136,68 @@ pub(crate) async fn run(
             })?;
         }
     }
+    Ok(watcher)
+}
+
+/// Builds the project and, on success, replaces the running child with the fresh build.
+/// A failed build keeps the previous child running and reports it as stale.
+async fn rebuild(
+    out: Out,
+    project: &Project,
+    port: u16,
+    cargo_args: &[String],
+    child: &mut Option<Child>,
+    last_good: &mut Option<PathBuf>,
+) {
+    event(out, "building", &json!({}), "building...");
+    match build(project, cargo_args).await {
+        Ok(exe) => {
+            stop(child).await;
+            match spawn(&exe, port, project) {
+                Ok(c) => {
+                    let pid = c.id();
+                    *child = Some(c);
+                    *last_good = Some(exe);
+                    event(
+                        out,
+                        "started",
+                        &json!({"pid": pid, "port": port}),
+                        &format!("running (pid {}) on port {port}", pid.unwrap_or(0)),
+                    );
+                }
+                Err(e) => event(
+                    out,
+                    "spawn_failed",
+                    &json!({"error": e.to_string()}),
+                    &format!("could not start the app: {e}"),
+                ),
+            }
+        }
+        Err(()) if last_good.is_some() && child.is_some() => {
+            event(
+                out,
+                "stale",
+                &json!({}),
+                "build FAILED: STALE, still running the last successful build",
+            );
+        }
+        Err(()) => event(
+            out,
+            "build_failed",
+            &json!({}),
+            "build FAILED; waiting for changes",
+        ),
+    }
+}
+
+pub(crate) async fn run(
+    project: Project,
+    port: u16,
+    cargo_args: Vec<String>,
+    out: Out,
+) -> Result<(), CliError> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+    let _watcher = start_watcher(&project, tx)?;
     event(
         out,
         "watching",
@@ -153,45 +213,7 @@ pub(crate) async fn run(
     loop {
         if pending {
             pending = false;
-            event(out, "building", &json!({}), "building...");
-            match build(&project, &cargo_args).await {
-                Ok(exe) => {
-                    stop(&mut child).await;
-                    match spawn(&exe, port, &project) {
-                        Ok(c) => {
-                            let pid = c.id();
-                            child = Some(c);
-                            last_good = Some(exe);
-                            event(
-                                out,
-                                "started",
-                                &json!({"pid": pid, "port": port}),
-                                &format!("running (pid {}) on port {port}", pid.unwrap_or(0)),
-                            );
-                        }
-                        Err(e) => event(
-                            out,
-                            "spawn_failed",
-                            &json!({"error": e.to_string()}),
-                            &format!("could not start the app: {e}"),
-                        ),
-                    }
-                }
-                Err(()) if last_good.is_some() && child.is_some() => {
-                    event(
-                        out,
-                        "stale",
-                        &json!({}),
-                        "build FAILED: STALE, still running the last successful build",
-                    );
-                }
-                Err(()) => event(
-                    out,
-                    "build_failed",
-                    &json!({}),
-                    "build FAILED; waiting for changes",
-                ),
-            }
+            rebuild(out, &project, port, &cargo_args, &mut child, &mut last_good).await;
         }
         tokio::select! {
             _ = &mut ctrl_c => break,

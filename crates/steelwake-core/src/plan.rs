@@ -19,7 +19,8 @@ use crate::error::{AppError, Result};
 use crate::handler::BoxedHandler;
 use crate::hooks::HookSet;
 use crate::module::{
-    AnyArc, BoxedShutdown, ExportSpec, Init, LayerFn, ModuleDef, PluginMeta, join_path,
+    AnyArc, BoxedShutdown, ExportSpec, Init, LayerFn, ModuleDef, PluginMeta, ProviderSpec,
+    ShutdownSpec, join_path,
 };
 use crate::scope::Requirement;
 
@@ -107,6 +108,78 @@ struct Flat {
     errors: Vec<AppError>,
 }
 
+/// Adds the module's providers as nodes; a type registered twice in one module is an error. Returns the
+/// module's local nodes by type.
+fn flatten_providers(
+    providers: Vec<ProviderSpec>,
+    idx: usize,
+    flat: &mut Flat,
+) -> HashMap<TypeId, usize> {
+    let mut local_by_type: HashMap<TypeId, usize> = HashMap::new();
+    for spec in providers {
+        if let Some(&existing) = local_by_type.get(&spec.type_id) {
+            flat.errors.push(AppError::from_code(
+                &codes::DUPLICATE_PROVIDER,
+                format!(
+                    "Provider `{}` is registered twice in module {} (first at {}, again at {}).",
+                    spec.label,
+                    module_label(&flat.modules, idx),
+                    source_label(flat.nodes[existing].source),
+                    source_label(spec.source),
+                ),
+            ));
+            continue;
+        }
+        let node = flat.nodes.len();
+        local_by_type.insert(spec.type_id, node);
+        flat.nodes.push(Node {
+            module: idx,
+            type_id: spec.type_id,
+            label: spec.label,
+            deps: spec.deps,
+            init: Some(spec.init),
+            shutdown: None,
+            origin: spec.origin,
+            source: spec.source,
+        });
+        flat.modules[idx].local.push(node);
+    }
+    local_by_type
+}
+
+/// Attaches each shutdown hook to the module's own provider of that type; a hook for a provider the
+/// module does not register, or a second hook for one provider, is an error.
+fn flatten_shutdowns(
+    shutdowns: Vec<ShutdownSpec>,
+    idx: usize,
+    local_by_type: &HashMap<TypeId, usize>,
+    flat: &mut Flat,
+) {
+    for shutdown in shutdowns {
+        match local_by_type.get(&shutdown.type_id) {
+            Some(&node) if flat.nodes[node].shutdown.is_none() => {
+                flat.nodes[node].shutdown = Some(shutdown.hook);
+            }
+            Some(_) => flat.errors.push(AppError::from_code(
+                &codes::UNKNOWN_SHUTDOWN_TARGET,
+                format!(
+                    "Provider `{}` in module {} has more than one shutdown hook.",
+                    shutdown.label,
+                    module_label(&flat.modules, idx)
+                ),
+            )),
+            None => flat.errors.push(AppError::from_code(
+                &codes::UNKNOWN_SHUTDOWN_TARGET,
+                format!(
+                    "Module {} has a shutdown hook for `{}`, which it does not provide itself.",
+                    module_label(&flat.modules, idx),
+                    shutdown.label
+                ),
+            )),
+        }
+    }
+}
+
 fn flatten(def: ModuleDef, parent: Option<usize>, parent_prefix: &str, flat: &mut Flat) {
     let idx = flat.modules.len();
     let full_prefix = format!("{parent_prefix}{}", def.prefix);
@@ -136,59 +209,8 @@ fn flatten(def: ModuleDef, parent: Option<usize>, parent_prefix: &str, flat: &mu
         flat.modules[p].children.push(idx);
     }
 
-    let mut local_by_type: HashMap<TypeId, usize> = HashMap::new();
-    for spec in def.providers {
-        if let Some(&existing) = local_by_type.get(&spec.type_id) {
-            flat.errors.push(AppError::from_code(
-                &codes::DUPLICATE_PROVIDER,
-                format!(
-                    "Provider `{}` is registered twice in module {} (first at {}, again at {}).",
-                    spec.label,
-                    module_label(&flat.modules, idx),
-                    source_label(flat.nodes[existing].source),
-                    source_label(spec.source),
-                ),
-            ));
-            continue;
-        }
-        let node = flat.nodes.len();
-        local_by_type.insert(spec.type_id, node);
-        flat.nodes.push(Node {
-            module: idx,
-            type_id: spec.type_id,
-            label: spec.label,
-            deps: spec.deps,
-            init: Some(spec.init),
-            shutdown: None,
-            origin: spec.origin,
-            source: spec.source,
-        });
-        flat.modules[idx].local.push(node);
-    }
-
-    for shutdown in def.shutdowns {
-        match local_by_type.get(&shutdown.type_id) {
-            Some(&node) if flat.nodes[node].shutdown.is_none() => {
-                flat.nodes[node].shutdown = Some(shutdown.hook);
-            }
-            Some(_) => flat.errors.push(AppError::from_code(
-                &codes::UNKNOWN_SHUTDOWN_TARGET,
-                format!(
-                    "Provider `{}` in module {} has more than one shutdown hook.",
-                    shutdown.label,
-                    module_label(&flat.modules, idx)
-                ),
-            )),
-            None => flat.errors.push(AppError::from_code(
-                &codes::UNKNOWN_SHUTDOWN_TARGET,
-                format!(
-                    "Module {} has a shutdown hook for `{}`, which it does not provide itself.",
-                    module_label(&flat.modules, idx),
-                    shutdown.label
-                ),
-            )),
-        }
-    }
+    let local_by_type = flatten_providers(def.providers, idx, flat);
+    flatten_shutdowns(def.shutdowns, idx, &local_by_type, flat);
 
     for route in def.routes {
         flat.routes.push(PlanRoute {
@@ -281,40 +303,26 @@ pub(crate) fn summarise(errors: &[&AppError]) -> AppError {
     unique[0].duplicate_public().with_detail(detail)
 }
 
-fn aggregate(errors: Vec<AppError>) -> AppError {
+fn aggregate(errors: &[AppError]) -> AppError {
     let refs: Vec<&AppError> = errors.iter().collect();
     summarise(&refs)
 }
 
-/// Validates the whole declaration graph. Runs no user code.
-pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
-    let mut errors = Vec::new();
-
-    // Global plugins declared anywhere are merged into the root scope.
+/// Merges global plugins declared anywhere in the tree into the root scope.
+fn merge_global_plugins(root: &mut ModuleDef) {
     let mut globals = Vec::new();
-    collect_global(&mut root, &mut globals);
+    collect_global(root, &mut globals);
     while !globals.is_empty() {
         for plugin in std::mem::take(&mut globals) {
             root.merge_plugin_local(plugin);
         }
-        collect_global(&mut root, &mut globals);
+        collect_global(root, &mut globals);
     }
-    collect_errors(&mut root, &mut errors);
+}
 
-    let mut flat = Flat {
-        modules: Vec::new(),
-        nodes: Vec::new(),
-        routes: Vec::new(),
-        docs: Vec::new(),
-        plugin_reqs: Vec::new(),
-        errors: Vec::new(),
-    };
-    flatten(root, None, "", &mut flat);
-    errors.append(&mut flat.errors);
-
+/// Pass A (children before parents): what each module exports to its parent.
+fn collect_exports(flat: &Flat, errors: &mut Vec<AppError>) -> Vec<BTreeMap<usize, usize>> {
     let module_count = flat.modules.len();
-
-    // Pass A (children before parents): what each module exports to its parent.
     let mut exports_up: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); module_count];
     let mut export_types: Vec<HashMap<TypeId, usize>> = vec![HashMap::new(); module_count];
     for m in (0..module_count).rev() {
@@ -358,8 +366,16 @@ pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
             }
         }
     }
+    exports_up
+}
 
-    // Pass B (parents before children): what each module can see.
+/// Pass B (parents before children): what each module can see, as type to providing node.
+fn compute_visibility(
+    flat: &Flat,
+    exports_up: &[BTreeMap<usize, usize>],
+    errors: &mut Vec<AppError>,
+) -> Vec<HashMap<TypeId, usize>> {
+    let module_count = flat.modules.len();
     let mut visible: Vec<HashMap<TypeId, usize>> = Vec::with_capacity(module_count);
     for m in 0..module_count {
         let mut map = match flat.modules[m].parent {
@@ -367,31 +383,24 @@ pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
             None => HashMap::new(),
         };
         for &node in &flat.modules[m].local {
-            insert_visible(
-                &mut map,
-                flat.nodes[node].type_id,
-                node,
-                m,
-                &flat,
-                &mut errors,
-            );
+            insert_visible(&mut map, flat.nodes[node].type_id, node, m, flat, errors);
         }
         for &child in &flat.modules[m].children {
             for &node in exports_up[child].values() {
-                insert_visible(
-                    &mut map,
-                    flat.nodes[node].type_id,
-                    node,
-                    m,
-                    &flat,
-                    &mut errors,
-                );
+                insert_visible(&mut map, flat.nodes[node].type_id, node, m, flat, errors);
             }
         }
         visible.push(map);
     }
+    visible
+}
 
-    // Resolve every factory dependency against the declaring module's scope.
+/// Resolves every factory dependency against the declaring module's scope.
+fn resolve_dependencies(
+    flat: &Flat,
+    visible: &[HashMap<TypeId, usize>],
+    errors: &mut Vec<AppError>,
+) -> Vec<Vec<usize>> {
     let mut resolved: Vec<Vec<usize>> = vec![Vec::new(); flat.nodes.len()];
     for (n, node) in flat.nodes.iter().enumerate() {
         for dep in &node.deps {
@@ -414,8 +423,11 @@ pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
             }
         }
     }
+    resolved
+}
 
-    // Routes and plugins: every requirement must be visible.
+/// Routes and plugins: every requirement must be visible from the module that declares it.
+fn check_requirements(flat: &Flat, visible: &[HashMap<TypeId, usize>], errors: &mut Vec<AppError>) {
     for route in &flat.routes {
         for requirement in route.handler.requirements() {
             if !visible[route.module].contains_key(&requirement.type_id) {
@@ -445,8 +457,14 @@ pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
             ));
         }
     }
+}
 
-    // Deterministic topological order (Kahn, lowest registration index first) and cycle chains.
+/// Deterministic topological order (Kahn, lowest registration index first); a cycle is reported as a chain.
+fn initialisation_order(
+    flat: &Flat,
+    resolved: &[Vec<usize>],
+    errors: &mut Vec<AppError>,
+) -> Vec<usize> {
     let node_count = flat.nodes.len();
     let mut indegree = vec![0usize; node_count];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); node_count];
@@ -495,16 +513,46 @@ pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
             format!("Dependency cycle: {}.", labels.join(" -> ")),
         ));
     }
+    order
+}
+
+/// Validates the whole declaration graph. Runs no user code.
+pub(crate) fn plan(mut root: ModuleDef) -> Result<Plan> {
+    let mut errors = Vec::new();
+
+    merge_global_plugins(&mut root);
+    collect_errors(&mut root, &mut errors);
+
+    let mut flat = Flat {
+        modules: Vec::new(),
+        nodes: Vec::new(),
+        routes: Vec::new(),
+        docs: Vec::new(),
+        plugin_reqs: Vec::new(),
+        errors: Vec::new(),
+    };
+    flatten(root, None, "", &mut flat);
+    errors.append(&mut flat.errors);
+
+    let exports_up = collect_exports(&flat, &mut errors);
+
+    let visible = compute_visibility(&flat, &exports_up, &mut errors);
+
+    let resolved = resolve_dependencies(&flat, &visible, &mut errors);
+
+    check_requirements(&flat, &visible, &mut errors);
+
+    let order = initialisation_order(&flat, &resolved, &mut errors);
 
     if !errors.is_empty() {
-        return Err(aggregate(errors));
+        return Err(aggregate(&errors));
     }
 
     let (route_docs, schemas) = match resolve_docs(&flat) {
         Ok(resolved) => resolved,
         Err(mut doc_errors) => {
             errors.append(&mut doc_errors);
-            return Err(aggregate(errors));
+            return Err(aggregate(&errors));
         }
     };
     let mut descriptor = describe(&flat, &exports_up, &order);
@@ -680,7 +728,7 @@ impl Drop for InitGuard {
                     handle.spawn(async move { lifecycle.shutdown_all(deadline).await });
                 }
                 Err(_) => {
-                    tracing::warn!("startup cancelled outside a runtime; shutdown hooks skipped")
+                    tracing::warn!("startup cancelled outside a runtime; shutdown hooks skipped");
                 }
             }
         }

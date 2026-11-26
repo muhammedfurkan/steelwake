@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::codes;
-use crate::describe::AppDescriptor;
+use crate::describe::{AppDescriptor, RouteInfo};
 
 /// The manifest schema version emitted by this crate.
 pub const SCHEMA_VERSION: &str = "1.0";
@@ -319,6 +319,104 @@ fn warning(code: &str, message: impl Into<String>, location: Option<String>) -> 
     }
 }
 
+/// One manifest route. An undocumented route adds a warning; an error code a route documents that the
+/// framework does not know is collected into `extra_errors` (keyed by code, so each appears once).
+fn manifest_route(
+    r: &RouteInfo,
+    warnings: &mut Vec<ManifestWarning>,
+    extra_errors: &mut BTreeMap<String, ManifestError>,
+) -> ManifestRoute {
+    let doc = r.doc.as_ref();
+    if doc.is_none() {
+        warnings.push(warning(
+            "MAN-W003",
+            "Route is undocumented: auth, schemas and statuses are unknown.",
+            Some(r.id.clone()),
+        ));
+    }
+    if let Some(doc) = doc {
+        for e in &doc.errors {
+            if !codes::ALL.iter().any(|c| c.id == e.code) {
+                extra_errors.entry(e.code.clone()).or_insert(ManifestError {
+                    code: e.code.clone(),
+                    message: e.title.clone(),
+                    doc: None,
+                    status: e.status,
+                    phase: "application".to_owned(),
+                });
+            }
+        }
+    }
+    let mut statuses: Vec<u16> = doc
+        .map(|d| {
+            d.responses
+                .iter()
+                .map(|x| x.status)
+                .chain(d.errors.iter().map(|x| x.status))
+                .collect()
+        })
+        .unwrap_or_default();
+    statuses.sort_unstable();
+    statuses.dedup();
+    ManifestRoute {
+        id: r.id.clone(),
+        method: r.method.clone(),
+        path: r.path.clone(),
+        module_id: r.module_id.clone(),
+        handler: r.handler.clone(),
+        source: normalize_source(&r.source),
+        operation_id: doc.map(|d| d.operation_id.clone()),
+        auth: doc.map(|d| d.security.clone()),
+        input_schema: doc.map(|d| {
+            json!({
+                "parameters": d.parameters.iter().map(|p| json!({
+                    "name": p.name,
+                    "in": p.location,
+                    "required": p.required,
+                    "schema": p.schema,
+                })).collect::<Vec<_>>(),
+                "body": d.request_body,
+            })
+        }),
+        output_schema: doc.map(|d| {
+            Value::Object(
+                d.responses
+                    .iter()
+                    .map(|x| {
+                        (
+                            x.status.to_string(),
+                            x.schema.clone().unwrap_or(Value::Null),
+                        )
+                    })
+                    .collect::<Map<String, Value>>(),
+            )
+        }),
+        statuses,
+        hooks: None,
+    }
+}
+
+/// Every framework error code plus the application codes routes documented, sorted by code.
+fn error_catalogue(extra_errors: BTreeMap<String, ManifestError>) -> Vec<ManifestError> {
+    let mut errors: Vec<ManifestError> = codes::ALL
+        .iter()
+        .map(|c| ManifestError {
+            code: c.id.to_owned(),
+            message: c.title.to_owned(),
+            doc: None,
+            status: c.status.as_u16(),
+            phase: match c.phase {
+                codes::ErrorPhase::Startup => "startup",
+                codes::ErrorPhase::Runtime => "runtime",
+            }
+            .to_owned(),
+        })
+        .collect();
+    errors.extend(extra_errors.into_values());
+    errors.sort_by(|a, b| a.code.cmp(&b.code));
+    errors
+}
+
 impl Manifest {
     /// Derives the unsealed manifest from the descriptor. Nothing is initialised or executed.
     pub fn from_descriptor(descriptor: &AppDescriptor) -> Self {
@@ -352,76 +450,7 @@ impl Manifest {
         let routes = descriptor
             .routes
             .iter()
-            .map(|r| {
-                let doc = r.doc.as_ref();
-                if doc.is_none() {
-                    warnings.push(warning(
-                        "MAN-W003",
-                        "Route is undocumented: auth, schemas and statuses are unknown.",
-                        Some(r.id.clone()),
-                    ));
-                }
-                if let Some(doc) = doc {
-                    for e in &doc.errors {
-                        if !codes::ALL.iter().any(|c| c.id == e.code) {
-                            extra_errors.entry(e.code.clone()).or_insert(ManifestError {
-                                code: e.code.clone(),
-                                message: e.title.clone(),
-                                doc: None,
-                                status: e.status,
-                                phase: "application".to_owned(),
-                            });
-                        }
-                    }
-                }
-                let mut statuses: Vec<u16> = doc
-                    .map(|d| {
-                        d.responses
-                            .iter()
-                            .map(|x| x.status)
-                            .chain(d.errors.iter().map(|x| x.status))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                statuses.sort_unstable();
-                statuses.dedup();
-                ManifestRoute {
-                    id: r.id.clone(),
-                    method: r.method.clone(),
-                    path: r.path.clone(),
-                    module_id: r.module_id.clone(),
-                    handler: r.handler.clone(),
-                    source: normalize_source(&r.source),
-                    operation_id: doc.map(|d| d.operation_id.clone()),
-                    auth: doc.map(|d| d.security.clone()),
-                    input_schema: doc.map(|d| {
-                        json!({
-                            "parameters": d.parameters.iter().map(|p| json!({
-                                "name": p.name,
-                                "in": p.location,
-                                "required": p.required,
-                                "schema": p.schema,
-                            })).collect::<Vec<_>>(),
-                            "body": d.request_body,
-                        })
-                    }),
-                    output_schema: doc.map(|d| {
-                        Value::Object(
-                            d.responses
-                                .iter()
-                                .map(|x| {
-                                    (
-                                        x.status.to_string(),
-                                        x.schema.clone().unwrap_or(Value::Null),
-                                    )
-                                })
-                                .collect::<Map<String, Value>>(),
-                        )
-                    }),
-                    statuses,
-                    hooks: None,
-                }
-            })
+            .map(|r| manifest_route(r, &mut warnings, &mut extra_errors))
             .collect();
 
         let providers = descriptor
@@ -451,23 +480,6 @@ impl Manifest {
             })
             .collect();
 
-        let mut errors: Vec<ManifestError> = codes::ALL
-            .iter()
-            .map(|c| ManifestError {
-                code: c.id.to_owned(),
-                message: c.title.to_owned(),
-                doc: None,
-                status: c.status.as_u16(),
-                phase: match c.phase {
-                    codes::ErrorPhase::Startup => "startup",
-                    codes::ErrorPhase::Runtime => "runtime",
-                }
-                .to_owned(),
-            })
-            .collect();
-        errors.extend(extra_errors.into_values());
-        errors.sort_by(|a, b| a.code.cmp(&b.code));
-
         Self {
             schema_version: SCHEMA_VERSION.to_owned(),
             framework_version: FRAMEWORK_VERSION.to_owned(),
@@ -478,7 +490,7 @@ impl Manifest {
             routes,
             providers,
             plugins,
-            errors,
+            errors: error_catalogue(extra_errors),
             tests: Vec::new(),
             warnings,
             schemas: descriptor.schemas.clone(),
@@ -521,6 +533,11 @@ impl Manifest {
     }
 
     /// Recomputes the descriptor fingerprint: `Err` if the content was edited after sealing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of the mismatch if the manifest carries no fingerprint (it was never
+    /// sealed) or if its content no longer hashes to the stored descriptor fingerprint.
     pub fn verify(&self) -> Result<(), String> {
         let Some(stored) = &self.fingerprint else {
             return Err("the manifest is not sealed (no fingerprint)".to_owned());
@@ -601,6 +618,11 @@ impl Manifest {
 /// `limit` defaults to [`DEFAULT_LIMIT`] and is clamped to [`MAX_LIMIT`]; the page also stops once its
 /// items exceed [`MAX_PAGE_BYTES`] (always returning at least one item). `cursor` is the
 /// `next_cursor` of the previous page.
+///
+/// # Errors
+///
+/// Returns [`PageError::UnknownSection`] for a section that is not in [`SECTIONS`], [`PageError::BadLimit`]
+/// for a limit of zero and [`PageError::BadCursor`] for a cursor that is malformed or past the end.
 pub fn page(
     manifest: &Manifest,
     section: &str,
@@ -611,6 +633,10 @@ pub fn page(
 }
 
 /// [`page`] with a caller-chosen byte bound (used by the MCP server, whose responses are smaller).
+///
+/// # Errors
+///
+/// As [`page`]: an unknown section, a zero limit or an invalid cursor.
 pub fn page_within(
     manifest: &Manifest,
     section: &str,
@@ -625,6 +651,11 @@ pub fn page_within(
 }
 
 /// Pages an arbitrary list with the same cursor, limit and byte rules as [`page`].
+///
+/// # Errors
+///
+/// [`PageError::BadLimit`] for a limit of zero and [`PageError::BadCursor`] for a cursor that is
+/// malformed or past the end of `items`.
 pub fn page_values(
     section: &str,
     items: Vec<Value>,

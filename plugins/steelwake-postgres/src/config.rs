@@ -109,7 +109,7 @@ pub struct PostgresConfig {
     /// server certificate (`verify-ca` or `verify-full`); loopback and Unix-socket connections are exempt.
     #[serde(default)]
     pub production: bool,
-    /// TLS mode. When absent the URL's `sslmode` parameter applies (SQLx's default is `prefer`).
+    /// TLS mode. When absent the URL's `sslmode` parameter applies (`SQLx`'s default is `prefer`).
     #[serde(default)]
     pub ssl_mode: Option<SslMode>,
     /// PEM file with the CA certificate(s) that sign the server certificate (needs `verify-ca` or `verify-full`).

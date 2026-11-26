@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The quick gate (format, check, clippy, tests, doc tests, rustdoc with warnings as errors) before a push.
+# Skip once with `git push --no-verify`; CI runs the full gate regardless.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+scripts/gate.sh --quick

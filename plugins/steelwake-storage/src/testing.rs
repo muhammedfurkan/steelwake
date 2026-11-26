@@ -1,5 +1,5 @@
 //! A throwaway S3-compatible server for tests: `rclone serve s3` over a temporary directory (a real service that verifies
-//! SigV4 signatures, including signed headers and presigned URLs). Not part of the public API surface for production.
+//! `SigV4` signatures, including signed headers and presigned URLs). Not part of the public API surface for production.
 //!
 //! The binary is found through `STEELWAKE_RCLONE`, then `PATH`. Tests that need it **fail** (they do not skip) when it is missing.
 

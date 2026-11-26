@@ -1,4 +1,4 @@
-//! API compatibility check between two generated OpenAPI documents.
+//! API compatibility check between two generated `OpenAPI` documents.
 //!
 //! Caveats, by design: the comparison is **direction-agnostic** because a schema can be used for
 //! requests and responses at once, so it reports what *could* break a client or a server, not what
@@ -83,7 +83,24 @@ impl Ctx<'_> {
             );
             return;
         }
-        // properties
+        self.properties(o, n, at);
+        if let (Some(oi), Some(ni)) = (o.get("items"), n.get("items")) {
+            self.schema(oi, ni, &format!("{at} []"));
+        }
+        self.enums(o, n, at);
+        self.constraints(o, n, at);
+        if o.get("pattern") != n.get("pattern") {
+            self.push(
+                Severity::Breaking,
+                "pattern_changed",
+                at,
+                "`pattern` changed".to_owned(),
+            );
+        }
+    }
+
+    /// Property changes: removed, added (optional or required) and newly required properties.
+    fn properties(&mut self, o: &Value, n: &Value, at: &str) {
         let (op, np) = (
             o.get("properties").and_then(Value::as_object),
             n.get("properties").and_then(Value::as_object),
@@ -141,10 +158,10 @@ impl Ctx<'_> {
                 );
             }
         }
-        if let (Some(oi), Some(ni)) = (o.get("items"), n.get("items")) {
-            self.schema(oi, ni, &format!("{at} []"));
-        }
-        // enums
+    }
+
+    /// Enum values removed (narrowing) or added (widening).
+    fn enums(&mut self, o: &Value, n: &Value, at: &str) {
         if let (Some(oe), Some(ne)) = (
             o.get("enum").and_then(Value::as_array),
             n.get("enum").and_then(Value::as_array),
@@ -161,6 +178,10 @@ impl Ctx<'_> {
                 self.push(Severity::Compatible, "enum_widened", at, format!("enum value {v} was added (exhaustive client switches on responses may break)"));
             }
         }
+    }
+
+    /// Numeric constraints (tightened or loosened), checked per keyword.
+    fn constraints(&mut self, o: &Value, n: &Value, at: &str) {
         // constraints: (key, tightening direction: true = larger is tighter)
         for (key, larger_is_tighter) in [
             ("minLength", true),
@@ -202,18 +223,96 @@ impl Ctx<'_> {
                 _ => {}
             }
         }
-        if o.get("pattern") != n.get("pattern") {
-            self.push(
+    }
+
+    /// Compares one operation that exists in both documents: success responses, request body, parameters.
+    fn operation(&mut self, label: &str, old_op: &Value, new_op: &Value) {
+        // success statuses
+        for status in old_op["responses"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(s, _)| s)
+            .filter(|s| s.starts_with('2'))
+        {
+            match new_op["responses"].get(status) {
+                None => self.push(
+                    Severity::Breaking,
+                    "status_removed",
+                    label,
+                    format!("success status {status} is no longer documented"),
+                ),
+                Some(new_resp) => {
+                    let old_schema =
+                        &old_op["responses"][status]["content"]["application/json"]["schema"];
+                    let new_schema = &new_resp["content"]["application/json"]["schema"];
+                    match (old_schema.is_null(), new_schema.is_null()) {
+                        (false, false) => self.schema(
+                            old_schema,
+                            new_schema,
+                            &format!("{label} response {status}"),
+                        ),
+                        (false, true) => self.push(
+                            Severity::Breaking,
+                            "response_body_removed",
+                            label,
+                            format!("response {status} lost its body"),
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // request body
+        let (ob, nb) = (&old_op["requestBody"], &new_op["requestBody"]);
+        match (ob.is_null(), nb.is_null()) {
+            (true, false) => self.push(
                 Severity::Breaking,
-                "pattern_changed",
-                at,
-                "`pattern` changed".to_owned(),
-            );
+                "request_body_added",
+                label,
+                "a request body is now required".into(),
+            ),
+            (false, true) => self.push(
+                Severity::Compatible,
+                "request_body_removed",
+                label,
+                "the request body is no longer declared".into(),
+            ),
+            (false, false) => self.schema(
+                &ob["content"]["application/json"]["schema"],
+                &nb["content"]["application/json"]["schema"],
+                &format!("{label} request"),
+            ),
+            (true, true) => {}
+        }
+        // parameters
+        let old_params: BTreeSet<(String, String)> = params(old_op);
+        for (name, location) in params(new_op).difference(&old_params) {
+            let required = new_op["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|p| p["name"] == *name && p["in"] == *location && p["required"] == true);
+            if required {
+                self.push(
+                    Severity::Breaking,
+                    "required_parameter_added",
+                    label,
+                    format!("new required {location} parameter `{name}`"),
+                );
+            } else {
+                self.push(
+                    Severity::Compatible,
+                    "optional_parameter_added",
+                    label,
+                    format!("new optional {location} parameter `{name}`"),
+                );
+            }
         }
     }
 }
 
-/// Compares two OpenAPI documents (old → new).
+/// Compares two `OpenAPI` documents (old → new).
 pub fn diff(old: &Value, new: &Value) -> Vec<Change> {
     let mut cx = Ctx {
         old,
@@ -236,88 +335,7 @@ pub fn diff(old: &Value, new: &Value) -> Vec<Change> {
                 );
                 continue;
             };
-            // success statuses
-            for status in old_op["responses"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(s, _)| s)
-                .filter(|s| s.starts_with('2'))
-            {
-                match new_op["responses"].get(status) {
-                    None => cx.push(
-                        Severity::Breaking,
-                        "status_removed",
-                        &label,
-                        format!("success status {status} is no longer documented"),
-                    ),
-                    Some(new_resp) => {
-                        let old_schema =
-                            &old_op["responses"][status]["content"]["application/json"]["schema"];
-                        let new_schema = &new_resp["content"]["application/json"]["schema"];
-                        match (old_schema.is_null(), new_schema.is_null()) {
-                            (false, false) => cx.schema(
-                                old_schema,
-                                new_schema,
-                                &format!("{label} response {status}"),
-                            ),
-                            (false, true) => cx.push(
-                                Severity::Breaking,
-                                "response_body_removed",
-                                &label,
-                                format!("response {status} lost its body"),
-                            ),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            // request body
-            let (ob, nb) = (&old_op["requestBody"], &new_op["requestBody"]);
-            match (ob.is_null(), nb.is_null()) {
-                (true, false) => cx.push(
-                    Severity::Breaking,
-                    "request_body_added",
-                    &label,
-                    "a request body is now required".into(),
-                ),
-                (false, true) => cx.push(
-                    Severity::Compatible,
-                    "request_body_removed",
-                    &label,
-                    "the request body is no longer declared".into(),
-                ),
-                (false, false) => cx.schema(
-                    &ob["content"]["application/json"]["schema"],
-                    &nb["content"]["application/json"]["schema"],
-                    &format!("{label} request"),
-                ),
-                (true, true) => {}
-            }
-            // parameters
-            let old_params: BTreeSet<(String, String)> = params(old_op);
-            for (name, location) in params(new_op).difference(&old_params) {
-                let required = new_op["parameters"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|p| p["name"] == *name && p["in"] == *location && p["required"] == true);
-                if required {
-                    cx.push(
-                        Severity::Breaking,
-                        "required_parameter_added",
-                        &label,
-                        format!("new required {location} parameter `{name}`"),
-                    );
-                } else {
-                    cx.push(
-                        Severity::Compatible,
-                        "optional_parameter_added",
-                        &label,
-                        format!("new optional {location} parameter `{name}`"),
-                    );
-                }
-            }
+            cx.operation(&label, old_op, new_op);
         }
     }
     for (path, item) in new_paths {

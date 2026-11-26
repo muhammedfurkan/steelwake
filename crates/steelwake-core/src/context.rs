@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::ops::{Deref, DerefMut};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -15,6 +15,8 @@ use crate::codes;
 use crate::config::ServerConfig;
 use crate::error::{AppError, Result};
 use crate::router::RouteCore;
+#[cfg(feature = "server")]
+pub(crate) use crate::signals::ConnInfo;
 
 /// Everything about a request except its body: method, URI, headers,
 /// extensions, decoded path parameters, the provider registry and the request ID.
@@ -27,9 +29,62 @@ pub struct RequestHead {
     /// The route this request matched: its scope, hooks and the server configuration, behind one reference count.
     pub(crate) core: Arc<RouteCore>,
     pub(crate) request_id: Arc<str>,
+    /// The connection this request arrived on, when its [`PeerAddr`] and [`crate::Shutdown`] have not been put into
+    /// `parts.extensions` yet. Invariant: `conn.is_some()` implies `parts.extensions` is empty and untouched. They are
+    /// materialised on the first access (see [`RequestHead::extensions`]), so a request that never looks at its
+    /// extensions never pays for the map.
+    pub(crate) conn: Option<Arc<ConnInfo>>,
+    /// The map [`RequestHead::extensions`] built from `conn` for a shared reference.
+    merged: OnceLock<Extensions>,
+}
+
+/// Without the network server there is no connection to describe: this type has no values, so `conn` is always `None`.
+#[cfg(not(feature = "server"))]
+#[derive(Debug)]
+pub(crate) enum ConnInfo {}
+
+#[cfg(not(feature = "server"))]
+impl ConnInfo {
+    fn to_extensions(&self) -> Extensions {
+        match *self {}
+    }
 }
 
 impl RequestHead {
+    /// A head with no connection information; the extensions are whatever `parts` carries.
+    pub(crate) fn new(
+        parts: Parts,
+        params: Vec<(String, String)>,
+        core: Arc<RouteCore>,
+        request_id: Arc<str>,
+    ) -> Self {
+        Self {
+            parts,
+            params,
+            core,
+            request_id,
+            conn: None,
+            merged: OnceLock::new(),
+        }
+    }
+
+    #[cfg(feature = "server")]
+    /// A head whose extensions (empty `parts.extensions`) are to show the connection's [`PeerAddr`] and [`crate::Shutdown`],
+    /// built only when something looks at them.
+    pub(crate) fn with_conn(
+        parts: Parts,
+        params: Vec<(String, String)>,
+        core: Arc<RouteCore>,
+        request_id: Arc<str>,
+        conn: Arc<ConnInfo>,
+    ) -> Self {
+        debug_assert!(parts.extensions.is_empty());
+        Self {
+            conn: Some(conn),
+            ..Self::new(parts, params, core, request_id)
+        }
+    }
+
     /// The HTTP method.
     pub fn method(&self) -> &Method {
         &self.parts.method
@@ -55,13 +110,21 @@ impl RequestHead {
         &self.parts.headers
     }
 
-    /// Typed per-request extensions.
+    /// Typed per-request extensions. On the network server they hold the connection's [`PeerAddr`] and
+    /// `Shutdown` (built on first access).
     pub fn extensions(&self) -> &Extensions {
-        &self.parts.extensions
+        match &self.conn {
+            Some(conn) => self.merged.get_or_init(|| conn.to_extensions()),
+            None => &self.parts.extensions,
+        }
     }
 
     /// Mutable per-request extensions.
     pub fn extensions_mut(&mut self) -> &mut Extensions {
+        if let Some(conn) = self.conn.take() {
+            // Keep the map a shared read already built, so that what was seen stays what is there.
+            self.parts.extensions = self.merged.take().unwrap_or_else(|| conn.to_extensions());
+        }
         &mut self.parts.extensions
     }
 
@@ -79,6 +142,11 @@ impl RequestHead {
     ///
     /// A value that does not parse is a `400`; the value is never echoed. A
     /// name the route does not declare is a programming error (`500`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `400` (`INVALID_PATH_PARAM`) when the value does not parse as `T`, and a `500` internal
+    /// error when the route declares no path parameter called `name`.
     pub fn param<T>(&self, name: &str) -> Result<T>
     where
         T: FromStr,
@@ -99,6 +167,10 @@ impl RequestHead {
     }
 
     /// Deserialises the query string (`application/x-www-form-urlencoded` rules).
+    ///
+    /// # Errors
+    ///
+    /// Returns `400` (`INVALID_QUERY`) when the query string cannot be deserialised into `T`.
     pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
         serde_urlencoded::from_str(self.parts.uri.query().unwrap_or("")).map_err(|err| {
             AppError::from_code(&codes::INVALID_QUERY, "The query string is invalid.")
@@ -107,6 +179,11 @@ impl RequestHead {
     }
 
     /// Returns the registered singleton `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `503` (`SERVICE_UNAVAILABLE_PROVIDER`) error when no provider of type `T` is
+    /// visible to this route's scope.
     pub fn service<T: Any + Send + Sync>(&self) -> Result<Arc<T>> {
         self.core.scope.get::<T>().ok_or_else(|| {
             AppError::from_code(
@@ -126,12 +203,12 @@ impl RequestHead {
 
     /// An empty stand-in used while the real head is lent to a hook. Allocates nothing.
     pub(crate) fn hollow(&self) -> RequestHead {
-        RequestHead {
-            parts: http::Request::new(()).into_parts().0,
-            params: Vec::new(),
-            core: Arc::clone(&self.core),
-            request_id: Arc::clone(&self.request_id),
-        }
+        RequestHead::new(
+            http::Request::new(()).into_parts().0,
+            Vec::new(),
+            Arc::clone(&self.core),
+            Arc::clone(&self.request_id),
+        )
     }
 }
 
@@ -174,6 +251,10 @@ impl Context {
     }
 
     /// Takes the raw streaming body. The body can be taken only once.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BODY_ALREADY_CONSUMED` when the body was already taken.
     pub fn take_body(&mut self) -> Result<HttpBody> {
         self.body.take().ok_or_else(|| {
             AppError::from_code(
@@ -184,6 +265,11 @@ impl Context {
     }
 
     /// Reads the whole body into memory, bounded by `max_body_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `413` when the declared `Content-Length` or the streamed body exceeds `max_body_bytes`,
+    /// `BODY_ALREADY_CONSUMED` when the body was already taken, and `BODY_READ_FAILED` when reading fails.
     pub async fn bytes(&mut self) -> Result<Bytes> {
         let limit = self.head.config().max_body_bytes;
         reject_declared_oversize(&self.head.parts.headers, limit)?;
@@ -194,6 +280,11 @@ impl Context {
     ///
     /// `415` for a non-JSON content type, `413` past the JSON limit, `400` for
     /// malformed JSON and `422` when the JSON does not match `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `415` for a non-JSON content type, `413` past the JSON limit, `400` for malformed JSON,
+    /// `422` when the JSON does not match `T`, and `BODY_ALREADY_CONSUMED` when the body was already taken.
     pub async fn json<T: DeserializeOwned>(&mut self) -> Result<T> {
         if !is_json_content_type(&self.head.parts.headers) {
             return Err(AppError::unsupported_media_type("application/json"));

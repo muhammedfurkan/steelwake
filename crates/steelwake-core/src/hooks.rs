@@ -58,11 +58,19 @@ impl HookRequest {
     }
 
     /// Continue with the (possibly modified) request.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the `Result` lets a hook return the value directly.
     pub fn proceed(self) -> Result<Flow> {
         Ok(Flow::Continue(self))
     }
 
     /// Stop here and answer with `response` (remaining forward hooks and the handler are skipped).
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the `Result` lets a hook return the value directly.
     pub fn respond(self, response: impl IntoResponse) -> Result<Flow> {
         Ok(Flow::Respond(response.into_response()))
     }

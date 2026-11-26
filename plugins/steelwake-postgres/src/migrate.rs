@@ -1,4 +1,4 @@
-//! Checksummed, locked migrations. SQLx stores a SHA-384 checksum per applied migration, refuses a
+//! Checksummed, locked migrations. `SQLx` stores a SHA-384 checksum per applied migration, refuses a
 //! changed or missing one, refuses a dirty (half-applied) database and serialises concurrent runs with
 //! an advisory lock. Each migration runs in its own transaction.
 

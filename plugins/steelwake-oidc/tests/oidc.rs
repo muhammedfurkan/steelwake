@@ -110,6 +110,10 @@ impl Env {
 // ---- configuration ------------------------------------------------------------------------------------------------
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of invalid configurations checked in a single loop; splitting it would scatter the table"
+)]
 fn configuration_is_validated_and_secrets_are_redacted() {
     let ok = || {
         OidcConfig::new(
@@ -649,6 +653,10 @@ async fn the_code_is_rejected_when_pkce_would_not_verify_and_the_provider_enforc
 // ---- ID-token validation ----------------------------------------------------------------------------------------------
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of forged ID tokens, each breaking a different rule, checked against one provider double"
+)]
 async fn an_id_token_that_breaks_any_rule_is_refused() {
     let logs = capture();
     let env = env().await;
@@ -991,7 +999,7 @@ async fn a_discovery_document_that_does_not_match_the_configuration_is_refused()
         (
             "authorization endpoint on another host",
             Box::new(|d| {
-                d["authorization_endpoint"] = json!("https://evil.example.test/authorize")
+                d["authorization_endpoint"] = json!("https://evil.example.test/authorize");
             }),
             "not https on an allowed host",
         ),
@@ -1053,7 +1061,7 @@ async fn a_discovery_document_that_does_not_match_the_configuration_is_refused()
 #[tokio::test]
 async fn extra_endpoint_hosts_must_be_listed_explicitly() {
     let env = env_with(None, |c| {
-        c.extra_endpoint_hosts = vec!["login.partner.example.test".into()]
+        c.extra_endpoint_hosts = vec!["login.partner.example.test".into()];
     })
     .await;
     env.idp

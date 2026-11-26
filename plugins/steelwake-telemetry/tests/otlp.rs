@@ -253,6 +253,10 @@ fn global_capture() -> Capture {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a single scenario that shares one expensive fixture across its steps; splitting it would repeat the setup"
+)]
 async fn metrics_are_pushed_as_otlp_json_with_the_configured_credentials() {
     let collector = Collector::http().await;
     let telemetry = otlp(format!("http://{}", collector.addr), |_| {});
@@ -381,7 +385,7 @@ async fn a_failing_collector_is_counted_backed_off_and_never_touches_requests() 
     let collector = Collector::http().await;
     collector.set(ERROR_500);
     let telemetry = otlp(format!("http://{}", collector.addr), |o| {
-        o.interval_ms = 100
+        o.interval_ms = 100;
     });
     let running = running(&telemetry).await;
     let client = TestClient::new(&running);
@@ -500,7 +504,7 @@ async fn https_verifies_the_collector_certificate() {
         env!("CARGO_MANIFEST_DIR")
     );
     let telemetry = otlp(format!("https://{}", good.addr), |o| {
-        o.ca_file = Some(ca.clone())
+        o.ca_file = Some(ca.clone());
     });
     let running_ok = running(&telemetry).await;
     eventually("an https export", Duration::from_secs(10), || {
@@ -547,7 +551,7 @@ async fn https_verifies_the_collector_certificate() {
     ] {
         let bad = Collector::https(cert, key).await;
         let telemetry = otlp(format!("https://{}", bad.addr), |o| {
-            o.ca_file = Some(root.clone())
+            o.ca_file = Some(root.clone());
         });
         let running_bad = running(&telemetry).await;
         eventually(

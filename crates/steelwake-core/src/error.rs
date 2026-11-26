@@ -6,6 +6,7 @@
 //! the service boundary, where the request ID is injected.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -286,12 +287,32 @@ impl AppError {
         response
     }
 
+    /// Renders the RFC 9457 problem document with its headers: the error's own headers plus
+    /// `content-type: application/problem+json` (which replaces any content type the error carried).
+    pub(crate) fn render(&self, request_id: &str, expose_cause: bool) -> (HeaderMap, Bytes) {
+        let body = self.render_body(request_id, expose_cause);
+        let mut headers = self.inner.headers.clone();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
+        (headers, body)
+    }
+
+    /// Moves the error's own headers out, leaving it without any. For the service boundary, which owns the error
+    /// and so needs no clone.
+    pub(crate) fn take_headers(&mut self) -> HeaderMap {
+        std::mem::take(&mut self.inner.headers)
+    }
+
     /// Renders the RFC 9457 problem document. `expose_cause` is the explicit
     /// development-only policy that adds the internal cause chain to the body.
     ///
     /// The document is serialised straight from borrowed fields. Its keys are in alphabetical order, the order the
     /// map-based implementation it replaced produced, so the bytes on the wire did not change (a test compares both).
-    pub(crate) fn render(&self, request_id: &str, expose_cause: bool) -> (HeaderMap, Bytes) {
+    /// It is written into a reused per-thread buffer and copied out once at its exact length, so a rendered error costs
+    /// one allocation for the body.
+    pub(crate) fn render_body(&self, request_id: &str, expose_cause: bool) -> Bytes {
         let code = self.inner.code;
         let debug_cause = if expose_cause {
             self.cause_chain()
@@ -324,16 +345,42 @@ impl AppError {
             },
         };
 
-        let mut headers = self.inner.headers.clone();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
-        // Serialising plain strings and numbers cannot fail; fall back to a fixed body regardless.
-        let bytes = serde_json::to_vec(&problem)
-            .unwrap_or_else(|_| br#"{"title":"Internal server error","status":500}"#.to_vec());
-        (headers, Bytes::from(bytes))
+        serialise_problem(&problem)
     }
+}
+
+/// The body sent when the problem document cannot be serialised (plain strings and numbers cannot fail).
+const FALLBACK_BODY: &[u8] = br#"{"title":"Internal server error","status":500}"#;
+
+/// A scratch buffer larger than this is dropped after use rather than kept for the thread's lifetime.
+const SCRATCH_KEEP: usize = 8 * 1024;
+
+thread_local! {
+    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Serialises into the per-thread scratch buffer (a fresh one if it is already in use or the thread is shutting
+/// down) and copies the result out at its exact length. The buffer is never held across an await.
+fn serialise_problem(problem: &Problem<'_>) -> Bytes {
+    fn write(buf: &mut Vec<u8>, problem: &Problem<'_>) -> Bytes {
+        buf.clear();
+        let bytes = match serde_json::to_writer(&mut *buf, problem) {
+            Ok(()) => Bytes::copy_from_slice(buf),
+            Err(_) => Bytes::from_static(FALLBACK_BODY),
+        };
+        if buf.capacity() > SCRATCH_KEEP {
+            *buf = Vec::new();
+        }
+        bytes
+    }
+    SCRATCH
+        .try_with(|cell| match cell.try_borrow_mut() {
+            Ok(mut buf) => Some(write(&mut buf, problem)),
+            Err(_) => None,
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| write(&mut Vec::new(), problem))
 }
 
 /// The problem document, fields in alphabetical order.
@@ -466,5 +513,132 @@ mod render_tests {
             custom.render("id", false).1.as_ref(),
             reference(&custom, "id", false).as_slice()
         );
+    }
+
+    #[test]
+    fn characters_that_need_escaping_and_empty_parts_stay_byte_identical() {
+        let details = [
+            "",
+            "del \u{7f} char",
+            "line sep \u{2028} and para sep \u{2029}",
+            "controls \u{0}\u{1}\u{8}\u{9}\u{a}\u{c}\u{d}\u{1f}",
+            "slash / and quote \" and backslash \\",
+            "emoji \u{1F600} and ключ and ünï",
+        ];
+        let request_ids = [
+            "",
+            "a\"b\\c",
+            "tab\tnewline\n",
+            "del\u{7f}",
+            "sep\u{2028}",
+            "ключ-\u{1F600}",
+        ];
+        for detail in details {
+            let error = AppError::bad_request(detail.to_owned());
+            for request_id in request_ids {
+                for expose in [false, true] {
+                    assert_eq!(
+                        error.render_body(request_id, expose).as_ref(),
+                        reference(&error, request_id, expose).as_slice(),
+                        "detail={detail:?} request_id={request_id:?}"
+                    );
+                    // The thin wrapper agrees with the body producer.
+                    assert_eq!(
+                        error.render(request_id, expose).1,
+                        error.render_body(request_id, expose)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_over_the_scratch_limit_is_exact_and_does_not_stick_to_the_thread() {
+        let huge = AppError::bad_request("y".repeat(SCRATCH_KEEP * 3));
+        let first = huge.render_body("id", false);
+        assert_eq!(first.as_ref(), reference(&huge, "id", false).as_slice());
+        SCRATCH.with_borrow(|buf| assert!(buf.capacity() <= SCRATCH_KEEP));
+        // The next, small body is unaffected by the previous large one.
+        let small = AppError::not_found("n");
+        assert_eq!(
+            small.render_body("id", false).as_ref(),
+            reference(&small, "id", false).as_slice()
+        );
+    }
+
+    #[test]
+    fn a_busy_scratch_buffer_falls_back_to_a_fresh_one() {
+        let error = AppError::not_found("busy");
+        let expected = reference(&error, "id", false);
+        SCRATCH.with_borrow_mut(|_held| {
+            assert_eq!(error.render_body("id", false).as_ref(), expected.as_slice());
+        });
+    }
+
+    #[test]
+    fn the_service_keeps_every_value_of_an_error_header_and_forces_problem_json() {
+        let mut error = AppError::unauthorized("Bearer realm=\"a\"")
+            .with_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+            .with_header(header::RETRY_AFTER, HeaderValue::from_static("7"));
+        error.inner.headers.append(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"b\""),
+        );
+        let config = crate::config::ServerConfig::default();
+        let expected_body = error.render_body("req-1", false);
+        let response = crate::service::render(
+            crate::response::Response::from_error(error),
+            "req-1",
+            &config,
+        );
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let challenges: Vec<_> = response
+            .headers()
+            .get_all(header::WWW_AUTHENTICATE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(challenges, ["Bearer realm=\"a\"", "Basic realm=\"b\""]);
+        let content_types: Vec<_> = response
+            .headers()
+            .get_all(header::CONTENT_TYPE)
+            .iter()
+            .collect();
+        assert_eq!(content_types, ["application/problem+json"]);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "7");
+        assert_eq!(response.headers().len(), 4);
+        // Rendering the already rendered response again is a no-op.
+        let again = crate::service::render(response, "req-2", &config);
+        assert_eq!(again.headers().len(), 4);
+        let body = again.into_http().into_body();
+        assert_eq!(
+            http_body::Body::size_hint(&body).exact(),
+            Some(expected_body.len() as u64)
+        );
+    }
+
+    mod random {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn any_text_serialises_like_the_map_based_reference(
+                detail in any::<String>(),
+                request_id in any::<String>(),
+                path in any::<String>(),
+                message in any::<String>(),
+                expose in any::<bool>(),
+                with_issue in any::<bool>(),
+            ) {
+                let mut error = AppError::bad_request(detail).with_source("cause");
+                if with_issue {
+                    error = error.with_issue(FieldIssue::new(path, "code", message));
+                }
+                let actual = error.render_body(&request_id, expose);
+                let expected = reference(&error, &request_id, expose);
+                prop_assert_eq!(actual.as_ref(), expected.as_slice());
+            }
+        }
     }
 }

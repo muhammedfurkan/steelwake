@@ -27,7 +27,7 @@ fn is_certificate_failure(error: &SmtpError) -> bool {
         if let Some(io) = current.downcast_ref::<std::io::Error>() {
             if io
                 .get_ref()
-                .is_some_and(|inner| inner.is::<rustls::Error>())
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
             {
                 return true;
             }

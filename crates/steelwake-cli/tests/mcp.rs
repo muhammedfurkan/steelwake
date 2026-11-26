@@ -162,7 +162,9 @@ impl Mcp {
     fn request_raw(&mut self, method: &str, params: Value) -> Value {
         let id = json!(self.next_id);
         self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": null});
+        message["params"] = params;
+        self.send(&message);
         self.recv_for(&id, Duration::from_secs(60))
     }
 
@@ -173,7 +175,9 @@ impl Mcp {
     }
 
     fn tool(&mut self, name: &str, arguments: Value) -> Value {
-        let response = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        let mut call = json!({"name": name, "arguments": null});
+        call["arguments"] = arguments;
+        let response = self.request("tools/call", call);
         assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
     }
@@ -470,12 +474,7 @@ fn tool_arguments_are_validated_against_the_input_schema() {
     assert_eq!(error_code(&both), "SWKM-030");
 }
 
-#[test]
-fn read_tools_answer_from_the_manifest() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = project(dir.path(), "mcp-f", "modular");
-    let mut mcp = Mcp::start(&p, &[], &[]);
-
+fn check_project_context(mcp: &mut Mcp) {
     let context = mcp.tool("get_project_context", json!({}));
     assert!(!is_error(&context));
     let c = data(&context);
@@ -490,7 +489,9 @@ fn read_tools_answer_from_the_manifest() {
         *c,
         "text and structured content agree"
     );
+}
 
+fn check_modules_and_routes(mcp: &mut Mcp) {
     let modules = mcp.tool("list_modules", json!({}));
     let ids: Vec<_> = data(&modules)["items"]
         .as_array()
@@ -514,7 +515,9 @@ fn read_tools_answer_from_the_manifest() {
     );
     let bad_cursor = mcp.tool("list_routes", json!({"cursor": "o9999"}));
     assert_eq!(error_code(&bad_cursor), "SWKM-002");
+}
 
+fn check_inspect_module(mcp: &mut Mcp) {
     let inspected = mcp.tool("inspect_module", json!({"id": "users"}));
     let m = data(&inspected);
     assert_eq!(m["module"]["id"], "users");
@@ -531,7 +534,9 @@ fn read_tools_answer_from_the_manifest() {
         error_code(&mcp.tool("inspect_module", json!({"id": "../etc"}))),
         "SWKM-020"
     );
+}
 
+fn check_schemas(mcp: &mut Mcp) {
     let schemas = mcp.tool("get_schema", json!({}));
     assert_eq!(data(&schemas)["total"], 0);
     assert_eq!(
@@ -548,7 +553,9 @@ fn read_tools_answer_from_the_manifest() {
         error_code(&mcp.tool("get_schema", json!({"route": "GET /nope"}))),
         "SWKM-032"
     );
+}
 
+fn check_dependencies(mcp: &mut Mcp) {
     let deps = mcp.tool("get_dependencies", json!({}));
     assert!(data(&deps)["items"].is_array());
     assert!(data(&deps)["plugins"].is_array());
@@ -556,7 +563,9 @@ fn read_tools_answer_from_the_manifest() {
         error_code(&mcp.tool("get_dependencies", json!({"module": "ghost"}))),
         "SWKM-020"
     );
+}
 
+fn check_diagnostics(mcp: &mut Mcp) {
     let diagnostics = mcp.tool("get_diagnostics", json!({}));
     let items = data(&diagnostics)["items"].as_array().unwrap();
     assert!(
@@ -586,7 +595,9 @@ fn read_tools_answer_from_the_manifest() {
             .iter()
             .all(|i| i["severity"] == "warning")
     );
+}
 
+fn check_documentation(mcp: &mut Mcp) {
     let doc = mcp.tool("get_documentation", json!({"code": "SWK-E150"}));
     assert_eq!(data(&doc)["title"], "Unprocessable content");
     assert_eq!(data(&doc)["status"], 422);
@@ -601,6 +612,21 @@ fn read_tools_answer_from_the_manifest() {
             .contains("manifest")
     );
     assert!(data(&mcp.tool("get_documentation", json!({})))["topics"].is_array());
+}
+
+#[test]
+fn read_tools_answer_from_the_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), "mcp-f", "modular");
+    let mut mcp = Mcp::start(&p, &[], &[]);
+
+    check_project_context(&mut mcp);
+    check_modules_and_routes(&mut mcp);
+    check_inspect_module(&mut mcp);
+    check_schemas(&mut mcp);
+    check_dependencies(&mut mcp);
+    check_diagnostics(&mut mcp);
+    check_documentation(&mut mcp);
 
     // A source change makes the manifest stale, and the server says so without running anything.
     std::fs::write(

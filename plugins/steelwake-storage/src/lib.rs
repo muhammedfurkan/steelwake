@@ -51,7 +51,7 @@ const HEALTH_KEY: &str = ".steelwake-health-probe";
 /// Checks an object key.
 ///
 /// A key is 1–1024 bytes; it may not start or end with `/`, contain `//`, a `.` or `..` segment, a backslash or a control
-/// character, nor any of the characters `{ } ^ % ` ] [ " > < ~ # | * ?` (the portable subset: the stored key is then byte-for-byte
+/// character, nor any of the characters ``{ } ^ % ` ] [ " > < ~ # | * ?`` (the portable subset: the stored key is then byte-for-byte
 /// the key you gave, with no re-encoding behind your back).
 ///
 /// # Errors

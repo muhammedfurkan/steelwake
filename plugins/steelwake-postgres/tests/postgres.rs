@@ -41,6 +41,8 @@ fn chain(error: &(dyn std::error::Error + 'static)) -> String {
 
 #[test]
 fn configuration_is_validated_field_by_field_without_echoing_values() {
+    type Tweak = Box<dyn Fn(&mut PostgresConfig)>;
+
     const CANARY: &str = "CANARY-pw-91ab";
     let good = PostgresConfig::new(format!("postgres://u:{CANARY}@db.internal:5432/app"));
     assert!(good.validate().is_ok());
@@ -50,7 +52,6 @@ fn configuration_is_validated_field_by_field_without_echoing_values() {
     );
     assert!(!serde_json::to_string(&good.url).unwrap().contains(CANARY));
 
-    type Tweak = Box<dyn Fn(&mut PostgresConfig)>;
     let cases: Vec<(&str, Tweak)> = vec![
         (
             "postgres.url",
@@ -60,7 +61,7 @@ fn configuration_is_validated_field_by_field_without_echoing_values() {
             "postgres.url",
             Box::new(|c| {
                 c.url =
-                    steelwake_core::Secret::new(format!("postgres://u:{CANARY}@host:notaport/db"))
+                    steelwake_core::Secret::new(format!("postgres://u:{CANARY}@host:notaport/db"));
             }),
         ),
         (

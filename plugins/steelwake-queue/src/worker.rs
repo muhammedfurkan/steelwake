@@ -10,11 +10,11 @@ use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use steelwake_core::{FieldIssue, Result};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::store::{Claimed, invalid};
+use crate::store::{Claimed, Store, invalid};
 use crate::{Queue, valid_queue_name};
 
 /// How a handler failed.
@@ -111,7 +111,7 @@ impl WorkerConfig {
     pub fn validate(&self) -> Result<()> {
         let mut issues = Vec::new();
         let mut bad = |path: &str, message: &'static str| {
-            issues.push(FieldIssue::new(format!("worker.{path}"), "range", message))
+            issues.push(FieldIssue::new(format!("worker.{path}"), "range", message));
         };
         if !valid_queue_name(&self.queue) {
             bad(
@@ -277,6 +277,17 @@ impl Worker {
     }
 }
 
+/// Everything a spawned job task needs; cloning is a handful of reference-count bumps.
+#[derive(Clone)]
+struct Shared {
+    queue: Queue,
+    config: Arc<WorkerConfig>,
+    handler: Handler,
+    force: CancellationToken,
+    finished: Arc<AtomicUsize>,
+    released: Arc<AtomicUsize>,
+}
+
 async fn run(
     queue: Queue,
     config: WorkerConfig,
@@ -286,68 +297,108 @@ async fn run(
     finished: Arc<AtomicUsize>,
     released: Arc<AtomicUsize>,
 ) {
-    let config = Arc::new(config);
-    let permits = Arc::new(Semaphore::new(config.concurrency));
+    let shared = Shared {
+        queue,
+        config: Arc::new(config),
+        handler,
+        force,
+        finished,
+        released,
+    };
+    let permits = Arc::new(Semaphore::new(shared.config.concurrency));
     let mut tasks: JoinSet<()> = JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
-        let first = tokio::select! {
-            biased;
-            () = stop.cancelled() => break,
-            permit = Arc::clone(&permits).acquire_owned() => match permit { Ok(p) => p, Err(_) => break },
+        let Some(held) = acquire_permits(&permits, shared.config.concurrency, &stop).await else {
+            break;
         };
-        let mut held = vec![first];
-        while held.len() < config.concurrency {
-            match Arc::clone(&permits).try_acquire_owned() {
-                Ok(p) => held.push(p),
-                Err(_) => break,
-            }
-        }
         let limit = i64::try_from(held.len()).unwrap_or(1);
-        let claimed = match queue.store.claim(&config.queue, limit, config.lease).await {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                tracing::warn!(queue = %config.queue, code = error.code(), "claiming jobs failed; backing off");
-                Vec::new()
-            }
-        };
+        let claimed = claim_jobs(&shared, limit).await;
         if claimed.is_empty() {
             drop(held);
             tokio::select! {
                 () = stop.cancelled() => break,
-                () = tokio::time::sleep(config.poll_interval) => {}
+                () = tokio::time::sleep(shared.config.poll_interval) => {}
             }
             continue;
         }
+        // Claimed fewer jobs than permits held: the surplus permits are dropped with `held`'s remaining entries.
         for (job, permit) in claimed.into_iter().zip(held) {
-            let (queue, config, handler) =
-                (queue.clone(), Arc::clone(&config), Arc::clone(&handler));
-            let (force, finished, released) =
-                (force.clone(), Arc::clone(&finished), Arc::clone(&released));
-            tasks.spawn(async move {
-                let outcome = process(&queue, &config, &handler, job, &force).await;
-                match outcome {
-                    Outcome::Released => {
-                        released.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Outcome::Done => {
-                        finished.fetch_add(1, Ordering::SeqCst);
-                    }
-                }
-                drop(permit);
-            });
+            spawn_job(&mut tasks, &shared, job, permit);
         }
-        // Claimed fewer jobs than permits held: the surplus permits were dropped with `held`'s remaining entries.
     }
     // Drain: no new claims; running handlers get `drain_deadline`, then are cancelled and their jobs released.
-    let drained = tokio::time::timeout(config.drain_deadline, async {
+    let drained = tokio::time::timeout(shared.config.drain_deadline, async {
         while tasks.join_next().await.is_some() {}
     })
     .await;
     if drained.is_err() {
-        force.cancel();
+        shared.force.cancel();
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// Waits for one free permit (`None` once stopped or the semaphore is closed), then takes as many more as are free
+/// without waiting, up to `concurrency`.
+async fn acquire_permits(
+    permits: &Arc<Semaphore>,
+    concurrency: usize,
+    stop: &CancellationToken,
+) -> Option<Vec<OwnedSemaphorePermit>> {
+    let first = tokio::select! {
+        biased;
+        () = stop.cancelled() => return None,
+        permit = Arc::clone(permits).acquire_owned() => match permit { Ok(p) => p, Err(_) => return None },
+    };
+    let mut held = vec![first];
+    while held.len() < concurrency {
+        match Arc::clone(permits).try_acquire_owned() {
+            Ok(p) => held.push(p),
+            Err(_) => break,
+        }
+    }
+    Some(held)
+}
+
+/// Claims up to `limit` jobs; a store failure is logged and treated as "nothing to do" so the worker backs off.
+async fn claim_jobs(shared: &Shared, limit: i64) -> Vec<Claimed> {
+    let config = &shared.config;
+    match shared
+        .queue
+        .store
+        .claim(&config.queue, limit, config.lease)
+        .await
+    {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            tracing::warn!(queue = %config.queue, code = error.code(), "claiming jobs failed; backing off");
+            Vec::new()
+        }
+    }
+}
+
+/// Runs one claimed job on its own task; the permit is held until the job is done.
+fn spawn_job(tasks: &mut JoinSet<()>, shared: &Shared, job: Claimed, permit: OwnedSemaphorePermit) {
+    let shared = shared.clone();
+    tasks.spawn(async move {
+        let outcome = process(
+            &shared.queue,
+            &shared.config,
+            &shared.handler,
+            job,
+            &shared.force,
+        )
+        .await;
+        match outcome {
+            Outcome::Released => {
+                shared.released.fetch_add(1, Ordering::SeqCst);
+            }
+            Outcome::Done => {
+                shared.finished.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        drop(permit);
+    });
 }
 
 enum Outcome {
@@ -379,67 +430,11 @@ async fn process(
         payload: claimed.payload.clone(),
     };
     let attempt = job.attempt;
-    let work = AssertUnwindSafe(handler(job)).catch_unwind();
-    tokio::pin!(work);
-    let mut beat = tokio::time::interval((config.lease / 3).max(Duration::from_millis(10)));
-    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    beat.reset();
-    let ended = loop {
-        tokio::select! {
-            result = &mut work => break Ended::Finished(result),
-            () = force.cancelled() => break Ended::Forced,
-            _ = beat.tick(), if config.heartbeat => {
-                match store.extend(id, token, config.lease).await {
-                    Ok(true) => {}
-                    Ok(false) => break Ended::LeaseLost,
-                    // A database hiccup is not a lost lease: keep working, the next beat may succeed.
-                    Err(_) => tracing::warn!(job = id, "renewing a job lease failed"),
-                }
-            }
-        }
-    };
+    let ended = run_handler(store, config, handler(job), id, token, force).await;
     match ended {
-        Ended::Finished(Ok(Ok(()))) => match store.ack(id, token).await {
-            Ok(true) => {}
-            Ok(false) => tracing::warn!(
-                job = id,
-                attempt,
-                "the lease was lost before the job finished: the result is discarded (the job will be, or was, delivered again)"
-            ),
-            Err(_) => tracing::warn!(
-                job = id,
-                attempt,
-                "could not record the job as done; it will be delivered again when its lease expires"
-            ),
-        },
+        Ended::Finished(Ok(Ok(()))) => ack_job(store, id, token, attempt).await,
         Ended::Finished(Ok(Err(error))) => {
-            let (delay, message, fatal) = match error {
-                JobError::Retry(m) => (
-                    backoff_delay(
-                        u32::try_from(claimed.attempts).unwrap_or(1),
-                        config.base_backoff,
-                        config.max_backoff,
-                        random_unit(),
-                    ),
-                    m,
-                    false,
-                ),
-                JobError::RetryAfter(d, m) => (d, m, false),
-                JobError::Fatal(m) => (Duration::ZERO, m, true),
-            };
-            match store.fail(id, token, delay, &message, fatal).await {
-                Ok(Some(state)) => tracing::debug!(job = id, attempt, state, "job failed"),
-                Ok(None) => tracing::warn!(
-                    job = id,
-                    attempt,
-                    "the lease was lost before the failure could be recorded"
-                ),
-                Err(_) => tracing::warn!(
-                    job = id,
-                    attempt,
-                    "could not record a job failure; it will be delivered again when its lease expires"
-                ),
-            }
+            fail_job(store, config, &claimed, error, attempt).await;
         }
         Ended::Finished(Err(_panic)) => {
             let delay = backoff_delay(
@@ -469,4 +464,90 @@ async fn process(
         }
     }
     Outcome::Done
+}
+
+/// Drives the handler to completion while renewing the lease; stops early when the lease is lost or the worker is
+/// forced down.
+async fn run_handler(
+    store: &Store,
+    config: &WorkerConfig,
+    work: BoxFuture<'static, std::result::Result<(), JobError>>,
+    id: i64,
+    token: i64,
+    force: &CancellationToken,
+) -> Ended {
+    let work = AssertUnwindSafe(work).catch_unwind();
+    tokio::pin!(work);
+    let mut beat = tokio::time::interval((config.lease / 3).max(Duration::from_millis(10)));
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    beat.reset();
+    loop {
+        tokio::select! {
+            result = &mut work => break Ended::Finished(result),
+            () = force.cancelled() => break Ended::Forced,
+            _ = beat.tick(), if config.heartbeat => {
+                match store.extend(id, token, config.lease).await {
+                    Ok(true) => {}
+                    Ok(false) => break Ended::LeaseLost,
+                    // A database hiccup is not a lost lease: keep working, the next beat may succeed.
+                    Err(_) => tracing::warn!(job = id, "renewing a job lease failed"),
+                }
+            }
+        }
+    }
+}
+
+/// Records a successful run.
+async fn ack_job(store: &Store, id: i64, token: i64, attempt: u32) {
+    match store.ack(id, token).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            job = id,
+            attempt,
+            "the lease was lost before the job finished: the result is discarded (the job will be, or was, delivered again)"
+        ),
+        Err(_) => tracing::warn!(
+            job = id,
+            attempt,
+            "could not record the job as done; it will be delivered again when its lease expires"
+        ),
+    }
+}
+
+/// Records a handler failure: retry (jittered or explicit delay) or dead-letter.
+async fn fail_job(
+    store: &Store,
+    config: &WorkerConfig,
+    claimed: &Claimed,
+    error: JobError,
+    attempt: u32,
+) {
+    let (id, token) = (claimed.id, claimed.token);
+    let (delay, message, fatal) = match error {
+        JobError::Retry(m) => (
+            backoff_delay(
+                u32::try_from(claimed.attempts).unwrap_or(1),
+                config.base_backoff,
+                config.max_backoff,
+                random_unit(),
+            ),
+            m,
+            false,
+        ),
+        JobError::RetryAfter(d, m) => (d, m, false),
+        JobError::Fatal(m) => (Duration::ZERO, m, true),
+    };
+    match store.fail(id, token, delay, &message, fatal).await {
+        Ok(Some(state)) => tracing::debug!(job = id, attempt, state, "job failed"),
+        Ok(None) => tracing::warn!(
+            job = id,
+            attempt,
+            "the lease was lost before the failure could be recorded"
+        ),
+        Err(_) => tracing::warn!(
+            job = id,
+            attempt,
+            "could not record a job failure; it will be delivered again when its lease expires"
+        ),
+    }
 }

@@ -40,7 +40,7 @@ const fn default_max() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageConfig {
-    /// Endpoint URL of an S3-compatible service (MinIO, Ceph, R2, …). Absent: Amazon S3 for `region`.
+    /// Endpoint URL of an S3-compatible service (`MinIO`, Ceph, R2, …). Absent: Amazon S3 for `region`.
     /// Plain `http://` is accepted **only** for `localhost` and loopback addresses; credentials never cross the network unencrypted.
     #[serde(default)]
     pub endpoint: Option<String>,

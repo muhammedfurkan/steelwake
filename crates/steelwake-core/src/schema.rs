@@ -171,57 +171,11 @@ impl SchemaNode {
         self
     }
 
-    /// Renders OpenAPI 3.1 / JSON Schema 2020-12. Keys are emitted in a fixed order via `Map`
+    /// Renders `OpenAPI` 3.1 / JSON Schema 2020-12. Keys are emitted in a fixed order via `Map`
     /// (sorted by `serde_json`), so output is deterministic.
     pub fn to_json(&self) -> Value {
         let mut object = Map::new();
-        let mut type_name: Option<&str> = None;
-        match &self.ty {
-            SchemaType::Boolean => type_name = Some("boolean"),
-            SchemaType::Integer => type_name = Some("integer"),
-            SchemaType::Number => type_name = Some("number"),
-            SchemaType::String => type_name = Some("string"),
-            SchemaType::Any => {}
-            SchemaType::Array(items) => {
-                type_name = Some("array");
-                object.insert("items".into(), items.to_json());
-            }
-            SchemaType::Map(values) => {
-                type_name = Some("object");
-                object.insert("additionalProperties".into(), values.to_json());
-            }
-            SchemaType::Object(obj) => {
-                type_name = Some("object");
-                let mut props = Map::new();
-                let mut required = Vec::new();
-                for p in &obj.properties {
-                    props.insert(p.name.clone(), p.node.to_json());
-                    if p.required {
-                        required.push(Value::String(p.name.clone()));
-                    }
-                }
-                object.insert("properties".into(), Value::Object(props));
-                if !required.is_empty() {
-                    object.insert("required".into(), Value::Array(required));
-                }
-                if obj.deny_unknown {
-                    object.insert("additionalProperties".into(), Value::Bool(false));
-                }
-            }
-            SchemaType::Enum(values) => {
-                type_name = Some("string");
-                object.insert(
-                    "enum".into(),
-                    values.iter().cloned().map(Value::String).collect(),
-                );
-            }
-            SchemaType::Ref(name) => {
-                object.insert(
-                    "$ref".into(),
-                    Value::String(format!("#/components/schemas/{name}")),
-                );
-            }
-        }
+        let type_name = self.render_type(&mut object);
         if let Some(t) = type_name {
             object.insert(
                 "type".into(),
@@ -278,6 +232,58 @@ impl SchemaNode {
             return json!({ "anyOf": [rendered, { "type": "null" }] });
         }
         rendered
+    }
+
+    /// Writes the keys that depend on the type into `object` and returns the JSON type name, if it has one.
+    fn render_type(&self, object: &mut Map<String, Value>) -> Option<&'static str> {
+        let mut type_name: Option<&'static str> = None;
+        match &self.ty {
+            SchemaType::Boolean => type_name = Some("boolean"),
+            SchemaType::Integer => type_name = Some("integer"),
+            SchemaType::Number => type_name = Some("number"),
+            SchemaType::String => type_name = Some("string"),
+            SchemaType::Any => {}
+            SchemaType::Array(items) => {
+                type_name = Some("array");
+                object.insert("items".into(), items.to_json());
+            }
+            SchemaType::Map(values) => {
+                type_name = Some("object");
+                object.insert("additionalProperties".into(), values.to_json());
+            }
+            SchemaType::Object(obj) => {
+                type_name = Some("object");
+                let mut props = Map::new();
+                let mut required = Vec::new();
+                for p in &obj.properties {
+                    props.insert(p.name.clone(), p.node.to_json());
+                    if p.required {
+                        required.push(Value::String(p.name.clone()));
+                    }
+                }
+                object.insert("properties".into(), Value::Object(props));
+                if !required.is_empty() {
+                    object.insert("required".into(), Value::Array(required));
+                }
+                if obj.deny_unknown {
+                    object.insert("additionalProperties".into(), Value::Bool(false));
+                }
+            }
+            SchemaType::Enum(values) => {
+                type_name = Some("string");
+                object.insert(
+                    "enum".into(),
+                    values.iter().cloned().map(Value::String).collect(),
+                );
+            }
+            SchemaType::Ref(name) => {
+                object.insert(
+                    "$ref".into(),
+                    Value::String(format!("#/components/schemas/{name}")),
+                );
+            }
+        }
+        type_name
     }
 }
 
@@ -345,6 +351,11 @@ impl SchemaContext {
     }
 
     /// Returns the component map (sorted by name) or the name collisions found.
+    ///
+    /// # Errors
+    ///
+    /// Returns the names of the schema components that collided: two different types that share one
+    /// component name.
     pub fn finish(self) -> Result<BTreeMap<String, SchemaNode>, Vec<String>> {
         if self.collisions.is_empty() {
             Ok(self
@@ -515,6 +526,10 @@ pub trait Validate {
     fn validate_at(&self, path: &mut FieldPath, issues: &mut Vec<FieldIssue>);
 
     /// Validates from the root. `Err` carries every issue in deterministic (declaration) order.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`FieldIssue`] found, in declaration order, when at least one check fails.
     fn validate(&self) -> Result<(), Vec<FieldIssue>> {
         let mut issues = Vec::new();
         self.validate_at(&mut FieldPath::new(), &mut issues);
@@ -622,20 +637,56 @@ pub mod validators {
         fn cmp_bound(self, bound: Bound) -> Option<std::cmp::Ordering>;
     }
 
+    /// Implements [`Number`] for an integer type. `$to_i128` and `$to_f64` convert `self`: through
+    /// `From` where that exists, with a cast where it does not (64-bit values lose precision as a
+    /// float, and the pointer-sized types have no `From` conversion at all).
     macro_rules! int_number {
-        ($($t:ty),*) => {$(
+        ($t:ty, |$v:ident| $to_i128:expr, |$w:ident| $to_f64:expr) => {
             impl Number for $t {
                 fn cmp_bound(self, bound: Bound) -> Option<std::cmp::Ordering> {
                     match bound {
-                        Bound::Int(b) => Some((self as i128).cmp(&b)),
-                        #[allow(clippy::cast_precision_loss)]
-                        Bound::Float(b) => (self as f64).partial_cmp(&b),
+                        Bound::Int(b) => {
+                            let $v = self;
+                            Some(($to_i128).cmp(&b))
+                        }
+                        Bound::Float(b) => {
+                            let $w = self;
+                            ($to_f64).partial_cmp(&b)
+                        }
                     }
                 }
             }
+        };
+        (exact: $($t:ty),*) => {$(
+            int_number!($t, |v| i128::from(v), |w| f64::from(w));
+        )*};
+        (wide: $($t:ty),*) => {$(
+            int_number!(
+                $t,
+                |v| i128::from(v),
+                // A 64-bit integer does not always fit a float exactly; the compare is then approximate.
+                |w| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let float = w as f64;
+                    float
+                }
+            );
+        )*};
+        (pointer: $($t:ty),*) => {$(
+            int_number!(
+                $t,
+                |v| v as i128,
+                |w| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let float = w as f64;
+                    float
+                }
+            );
         )*};
     }
-    int_number!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+    int_number!(exact: i8, i16, i32, u8, u16, u32);
+    int_number!(wide: i64, u64);
+    int_number!(pointer: isize, usize);
 
     macro_rules! float_number {
         ($($t:ty),*) => {$(

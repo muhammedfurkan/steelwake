@@ -1,15 +1,20 @@
 //! The server's lifecycle signals, handed to handlers through the request extensions.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::context::PeerAddr;
+
 /// Lets long-lived work (WebSocket sessions, SSE streams) take part in graceful shutdown.
 ///
-/// The network server puts a `Shutdown` into every request's extensions. It is **not** present for in-process
-/// (test client) requests, which have no server to shut down.
+/// The network server makes a `Shutdown` available in every request's extensions (`ctx.extensions().get::<Shutdown>()`).
+/// It is **not** present for in-process (test client) requests, which have no server to shut down. The extensions map
+/// is filled in the first time a handler, extractor or hook looks at it, not before: a request that never does costs
+/// nothing for it.
 ///
 /// * [`Shutdown::requested`] resolves when shutdown is signalled: finish up (send a close frame, end the stream).
 /// * [`Shutdown::spawn`] runs a task the server **waits for** during the drain (up to `shutdown_deadline`);
@@ -84,6 +89,28 @@ impl Shutdown {
                 () = force.cancelled() => {}
             }
         });
+    }
+}
+
+/// What the network server knows about a connection and makes visible to handlers through the request extensions
+/// (see [`crate::context::RequestHead::extensions`]).
+#[derive(Debug)]
+pub(crate) struct ConnInfo {
+    pub(crate) peer: SocketAddr,
+    pub(crate) signals: Shutdown,
+}
+
+impl ConnInfo {
+    /// Puts [`PeerAddr`] and [`Shutdown`] into `extensions`.
+    pub(crate) fn insert_into(&self, extensions: &mut http::Extensions) {
+        extensions.insert(PeerAddr(self.peer));
+        extensions.insert(self.signals.clone());
+    }
+
+    pub(crate) fn to_extensions(&self) -> http::Extensions {
+        let mut extensions = http::Extensions::new();
+        self.insert_into(&mut extensions);
+        extensions
     }
 }
 

@@ -112,6 +112,10 @@ fn capture() -> (Capture, ()) {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a single scenario that shares one expensive fixture across its steps; splitting it would repeat the setup"
+)]
 async fn requests_are_counted_by_route_template_with_exact_numbers() {
     let telemetry = telemetry(|_| {});
     let client = client(app(&telemetry)).await;
@@ -368,7 +372,7 @@ async fn a_secret_canary_never_reaches_logs_metrics_or_probe_bodies() {
     let telemetry = telemetry(|c| {
         c.metrics_token = Some(steelwake_core::Secret::new(
             "scrape-token-0123456789".into(),
-        ))
+        ));
     });
     telemetry
         .readiness_check("vault", || async {
@@ -639,6 +643,10 @@ async fn readiness_turns_not_ready_while_the_server_drains() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a single scenario that shares one expensive fixture across its steps; splitting it would repeat the setup"
+)]
 async fn the_metrics_endpoint_can_require_a_token_and_endpoints_can_be_public_under_default_deny() {
     let token = "scrape-token-0123456789";
     let telemetry = telemetry(|c| {
@@ -788,7 +796,7 @@ fn configuration_is_validated_without_echoing_secrets() {
         (
             "telemetry.metrics_token",
             Box::new(|c| {
-                c.metrics_token = Some(steelwake_core::Secret::new("short-SECRET".into()))
+                c.metrics_token = Some(steelwake_core::Secret::new("short-SECRET".into()));
             }),
         ),
         (

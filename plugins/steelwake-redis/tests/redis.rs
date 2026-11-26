@@ -86,7 +86,13 @@ struct Profile {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of invalid configurations checked in a single loop; splitting it would scatter the table"
+)]
 fn configuration_is_validated_field_by_field_without_echoing_values() {
+    type Tweak = Box<dyn Fn(&mut RedisConfig)>;
+
     const CANARY: &str = "CANARY-pw-55ef";
     let good = RedisConfig::new(
         format!("redis://:{CANARY}@cache.internal:6379/0"),
@@ -100,7 +106,6 @@ fn configuration_is_validated_field_by_field_without_echoing_values() {
     );
     assert!(!serde_json::to_string(&good.url).unwrap().contains(CANARY));
 
-    type Tweak = Box<dyn Fn(&mut RedisConfig)>;
     let cases: Vec<(&str, Tweak)> = vec![
         (
             "redis.url",
