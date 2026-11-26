@@ -1,0 +1,55 @@
+# cargo-deny policy. Every exception must carry a reason and be re-reviewed per release.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# The project licence is MIT (ADR 0024); first-party
+# crates are `publish = false` and are checked for dependencies only.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    # Added with ADR 0010 for the CLI file watcher: `notify` is CC0-1.0 (public-domain
+    # dedication) and the `inotify` crates are ISC. Both are permissive; re-review per release.
+    "CC0-1.0",
+    "ISC",
+    # Added with ADR 0012: `jsonschema` (MCP tool argument validation in steelwake-cli) pulls in
+    # `borrow-or-share` (MIT-0, MIT without attribution) and `foldhash` (Zlib). Both are permissive.
+    "MIT-0",
+    "Zlib",
+    # Added with ADR 0014: `redis` pulls in `xxhash-rust` (Boost Software License 1.0:
+    # OSI-approved, permissive, no attribution needed in binaries) for cluster slot hashing.
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+
+# Added with ADR 0019: `object_store` -> `reqwest` -> `rustls-platform-verifier` -> `webpki-root-certs`, the Mozilla root
+# store as data under the Community Data License Agreement - Permissive 2.0 (permissive; no copyleft, no field-of-use limits).
+# Scoped to that one crate instead of allowed globally.
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+crate = "webpki-root-certs"
+
+# Added with ADR 0019: `lettre` -> `quoted_printable` is licensed 0BSD (BSD Zero Clause: permissive, no attribution
+# requirement). Scoped to that one crate.
+[[licenses.exceptions]]
+allow = ["0BSD"]
+crate = "quoted_printable"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

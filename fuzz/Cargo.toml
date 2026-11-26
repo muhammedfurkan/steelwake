@@ -1,0 +1,46 @@
+[package]
+name = "steelwake-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Coverage-guided fuzzing needs a nightly compiler (`cargo +nightly fuzz run <target>`); it is not part of the
+# repository workspace, so the stable gates never build it.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+steelwake = { path = "../crates/steelwake" }
+steelwake-auth = { path = "../plugins/steelwake-auth" }
+steelwake-storage = { path = "../plugins/steelwake-storage" }
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_verify"
+path = "fuzz_targets/jwt_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "storage_key"
+path = "fuzz_targets/storage_key.rs"
+test = false
+doc = false
+bench = false

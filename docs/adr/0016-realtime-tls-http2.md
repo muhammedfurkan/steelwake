@@ -1,0 +1,48 @@
+# ADR 0016 — WebSocket/SSE (`steelwake-realtime`), TLS, HTTP/2, write-stall protection and TLS for the data plugins
+
+Status: accepted
+
+## Decision
+
+### Core additions (additive; `ServerConfig` is `#[non_exhaustive]`, so a new field breaks no caller)
+* **`Shutdown`** (`steelwake::Shutdown`): the graceful and forced cancellation tokens plus the server's `TaskTracker`. The network server puts a clone in every request's extensions. `Shutdown::requested()` resolves when graceful
+  shutdown starts; `Shutdown::spawn(future)` runs a task the server waits for (up to `shutdown_deadline`) and force-cancels afterwards. Long-lived handlers (WebSocket sessions, SSE producers) use it so a stuck stream cannot outlive the process.
+* **HTTP/1.1 upgrades**: connections are served `with_upgrades()`, so a handler may take `hyper::upgrade::OnUpgrade` from the request extensions.
+* **Feature `tls`** (`steelwake-core`, re-exported by `steelwake`): `TlsConfig` (PEM certificate chain + key, TLS 1.2/1.3, `rustls` with the **`ring`** provider, no certificate-verification switches; optional client-CA for mutual TLS; handshake deadline) and
+  `RunningApp::serve_tls` / `listen_tls`. **ALPN offers `h2` then `http/1.1`**; the negotiated protocol decides whether Hyper's HTTP/2 or HTTP/1 connection runs. A connection that fails or stalls in the handshake is dropped without reaching the router.
+* **HTTP/2 limits are fixed constants**, not configuration: 100 concurrent streams, rapid-reset mitigation (`max_pending_accept_reset_streams = 20`, `max_local_error_reset_streams = 256`), 256 KiB stream / 1 MiB connection windows, 1 MiB send buffer, header list = `max_header_bytes`,
+  keep-alive ping every 30 s with a 10 s timeout. Tested with a raw `h2` client that floods resets: the server answers `GOAWAY` and keeps serving others.
+* **`ServerConfig::write_stall_timeout`** (default 30 s, also `ServerSettings::write_stall_timeout_ms`): the TCP stream is wrapped in `WriteStall`, which fails a write that makes **no progress** for that long with `TimedOut`. Hyper has no write timeout; without this a client that stops
+  reading keeps its connection, any streamed response body, a WebSocket and a connection-cap slot alive for as long as it likes. A reader that merely reads slowly is not cut off. For TLS the wrapper sits below rustls.
+
+### `steelwake-realtime`
+* One **connection cap** (`max_connections`, `Semaphore`) shared by WebSocket sessions and SSE streams; over the cap is `503` + `Retry-After`. A permit is held until the connection is really gone.
+* **WebSocket upgrade** (`Realtime::upgrade(&mut ctx)` → `WebSocketUpgrade::on_upgrade(handler)`): `GET` over HTTP/1.1, `Connection: upgrade`, `Upgrade: websocket`, exactly one `Sec-WebSocket-Version: 13` (else `426` advertising 13; custom code `SWKRT-001`) and exactly one well-formed key
+  (duplicated version/key headers are `400`: which one counts would be a guess), **origin policy**, sub-protocol negotiation, cap. Authentication/authorisation is a normal `steelwake-auth` hook on the route, so it runs **before** the `101`; an unauthenticated upgrade is `401`/`403` and no handler runs.
+  Origin: a request *with* `Origin` must match an exact entry of `allowed_origins` (case-insensitive; an empty list refuses every browser origin) — this is what stops cross-site WebSocket hijacking; a request *without* it is allowed only if `allow_missing_origin` (default true: non-browser clients).
+* **Session** (`tokio-tungstenite` over the upgraded IO, `Role::Server`): message and frame size limits (`1009`), UTF-8 (`1007`), masking/opcode violations (`1002`); bounded send and receive queues; every frame is flushed immediately (`write_buffer_size = 0`; the library asserts the maximum exceeds it, so the maximum is `2 × max_message + 64 KiB`).
+  A write that stalls for `send_timeout_ms` drops the peer; `WebSocket::send` waits at most `send_timeout_ms` for queue space and then reports `SlowConsumer` and ends the session. Heartbeat: a ping every `heartbeat_interval_ms`; no traffic within `pong_timeout_ms` of an unanswered ping drops the peer.
+  The **handler future is dropped** (cancelled) the moment the session ends for any reason, so state it owns is released by `Drop`. A handler that returns closes the socket with `1000`; `WebSocket::close(code, reason)` sends any code.
+* **Backpressure without deadlock.** The session loop is the only consumer of the handler's outgoing queue and the only producer of its incoming queue. An early version awaited `in_tx.send` inside the loop; a handler that was busy *sending* (an echo handler under a 64-message burst) then deadlocked against its own
+  receive queue until `send_timeout_ms` expired and was closed `1008`. The test that caught it is `echoes_text_and_binary_with_a_real_client`. Now one inbound message may wait in `pending` while the socket is **not read** (TCP backpressure reaches the peer) and outgoing messages keep flowing; a handler that does not consume for `send_timeout_ms` gets `1008 receiver too slow`.
+* **SSE** (`Realtime::sse(&ctx)` → `SseSender` + streaming response): `text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`; first `retry: <ms>` (configurable) and a comment that flushes the headers; bounded queue; `: keep-alive` comments; `Event` (`id`, `event`, `retry`, multi-line `data`, `\r\n`/`\r` normalised) with **field injection refused**
+  (`\n`, `\r`, NUL in `id`/`event`) and `max_event_bytes`; `last_event_id(&ctx)` (≤ 128 bytes, no control characters); optional `max_lifetime_ms` (the stream ends cleanly so `EventSource` reconnects). `SseSender::closed()` resolves when the client disconnects (drop guard on the body), shutdown ends the stream or the lifetime elapses.
+  A client that does not read is first a `SlowConsumer` for the producer (queue full for `send_timeout_ms`) and is then cut off at the socket by `write_stall_timeout`, which also frees the cap slot.
+* **Shutdown**: sessions and producers run on the server's tracked tasks. WebSocket peers get `1001 Going Away` and `close_timeout_ms` to answer; SSE streams are terminated with the final chunk. Both tests assert the server returns in well under the deadline.
+
+### TLS for the data plugins (promised in ADR 0013 / 0014)
+* **`steelwake-redis`**: `rediss://` accepted; `tls_ca_file` (PEM bundle; default is the operating-system trust store), `tls_client_cert_file` + `tls_client_key_file` (mutual TLS, set together). TLS options with a `redis://` URL are a configuration error; `#insecure` in the URL is refused (verification can never be switched off); unreadable or invalid files fail at startup with a message that
+  names the option, never the URL. `redis` crate feature `tokio-rustls-comp`; the plugin depends on `rustls` with the `ring` feature directly, because `redis` enables no crypto provider and `ClientConfig::builder()` would otherwise panic when the plugin is built alone.
+* **`steelwake-postgres`**: `ssl_mode` (`disable` | `prefer` | `require` | `verify-ca` | `verify-full`, else the URL's `sslmode`, else SQLx's `prefer`), `ssl_root_cert`, `ssl_client_cert` + `ssl_client_key`. A root certificate needs a verifying mode; a half client identity is an error;
+  **`production = true` requires `verify-ca` or `verify-full`** for a connection over the network (a plaintext or non-verifying one is a configuration error); loopback addresses, `localhost` and Unix sockets are exempt because verification protects nothing there
+  (found when the existing `example-postgres` migration test, which runs a production-flagged command against a loopback database, failed under the first, stricter version of the rule). SQLx feature `tls-rustls-ring-native-roots`.
+* **Test servers**: `TestRedis::start_tls` (TLS-only, `--port 0`) and `TestPostgres::start_tls` (`hostssl`-only `pg_hba.conf`, server key copied with `0600`, optional `clientcert=verify-ca`). Certificates are the throwaway CA and leaves in `test-fixtures/tls/` generated by `scripts/gen-test-certs.sh`; they protect nothing and must never be reused.
+
+## Consequences
+* New dependencies: `rustls`, `tokio-rustls`, `tokio-tungstenite`/`tungstenite` (+ `h2` already via Hyper), `rustls-native-certs` (through `redis` and `sqlx`). All use `ring`; no `aws-lc` or C toolchain is needed.
+* **Not provided:** WebSocket over HTTP/2 (RFC 8441), `permessage-deflate`, resumable streams or any delivery guarantee (SSE ids are echoed back in `Last-Event-ID`; replay is the application's job), fan-out across processes, OCSP/CRL checks, certificate hot-reload (a TLS configuration is loaded once at startup), ACME.
+* The HTTP/2 limits are not tunable. If a deployment needs different numbers that is a configuration addition, not a silent change.
+* While a session is paused on a slow handler (`pending`), inbound pings are not read and so not answered; the pause is bounded by `send_timeout_ms` (default 5 s) which is below the default `pong_timeout_ms` (10 s). Configurations that invert the two will drop a peer whose handler is slow.
+* `verify-ca` with SQLx 0.8.6 and the current rustls reports a host-name mismatch (`NotValidForNameContext` is not recognised by SQLx's "ignore the name" verifier). That is stricter than libpq and safe, so it is documented but not pinned by a test; `verify-full` is the recommended mode anyway.
+* Client-certificate authentication for Postgres in the test server uses `trust clientcert=verify-ca`: the certificate is verified against the CA, not matched to a database user.
+* Verified only on macOS over loopback; no browser and no external TLS terminator was used. HTTP/2 was exercised with Hyper's and the `h2` crate's clients, not with curl/browsers.

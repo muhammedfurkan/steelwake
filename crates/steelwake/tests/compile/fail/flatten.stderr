@@ -1,0 +1,5 @@
+error: `serde(flatten)` is not supported by Steelwake schemas; it would make the generated schema disagree with serde
+ --> tests/compile/fail/flatten.rs:6:13
+  |
+6 |     #[serde(flatten)]
+  |             ^^^^^^^

@@ -1,0 +1,589 @@
+//! WebSocket upgrade and session.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use http::header::{
+    CONNECTION, HeaderName, HeaderValue, ORIGIN, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
+    SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION, UPGRADE,
+};
+use http::{Method, StatusCode, Version};
+use hyper::upgrade::OnUpgrade;
+use hyper_util::rt::TokioIo;
+use steelwake_core::codes::{ErrorCode, ErrorPhase};
+use steelwake_core::{AppError, Context, PeerAddr, Response, Result, Shutdown};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig as WsLibConfig};
+use tokio_util::sync::CancellationToken;
+
+/// `426 Upgrade Required` for a WebSocket version other than 13 (the response advertises 13).
+static UPGRADE_REQUIRED: ErrorCode = ErrorCode::new(
+    "SWKRT-001",
+    "Upgrade Required",
+    StatusCode::UPGRADE_REQUIRED,
+    ErrorPhase::Runtime,
+);
+
+use crate::{Realtime, WebSocketConfig, millis};
+
+#[derive(Debug, Clone)]
+pub(crate) struct WsSettings {
+    allowed_origins: Vec<String>,
+    allow_missing_origin: bool,
+    protocols: Vec<String>,
+    max_message_bytes: usize,
+    max_frame_bytes: usize,
+    send_queue: usize,
+    recv_queue: usize,
+    send_timeout: Duration,
+    heartbeat: Duration,
+    pong_timeout: Duration,
+    close_timeout: Duration,
+}
+
+impl From<&WebSocketConfig> for WsSettings {
+    fn from(c: &WebSocketConfig) -> Self {
+        Self {
+            allowed_origins: c
+                .allowed_origins
+                .iter()
+                .map(|o| o.to_ascii_lowercase())
+                .collect(),
+            allow_missing_origin: c.allow_missing_origin,
+            protocols: c.protocols.clone(),
+            max_message_bytes: c.max_message_bytes,
+            max_frame_bytes: c.max_frame_bytes,
+            send_queue: c.send_queue,
+            recv_queue: c.recv_queue,
+            send_timeout: millis(c.send_timeout_ms),
+            heartbeat: millis(c.heartbeat_interval_ms),
+            pong_timeout: millis(c.pong_timeout_ms),
+            close_timeout: millis(c.close_timeout_ms),
+        }
+    }
+}
+
+/// An application message. Control frames (ping, pong, close) are handled by the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    /// UTF-8 text.
+    Text(String),
+    /// Binary data.
+    Binary(Bytes),
+}
+
+/// Why a message could not be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SendError {
+    /// The connection is over.
+    Closed,
+    /// The peer is not draining the socket: the send queue stayed full for `send_timeout_ms`, so the session was dropped.
+    SlowConsumer,
+    /// The queue is full right now (`try_send` only).
+    Full,
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "the WebSocket is closed",
+            Self::SlowConsumer => "the WebSocket peer is not reading",
+            Self::Full => "the WebSocket send queue is full",
+        })
+    }
+}
+
+impl std::error::Error for SendError {}
+
+enum Outgoing {
+    Data(Message),
+    Close(u16, String),
+}
+
+/// The handler's end of a session.
+#[derive(Debug)]
+pub struct WebSocket {
+    tx: mpsc::Sender<Outgoing>,
+    rx: mpsc::Receiver<Message>,
+    ended: CancellationToken,
+    send_timeout: Duration,
+    peer: Option<SocketAddr>,
+    protocol: Option<String>,
+}
+
+impl std::fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Outgoing")
+    }
+}
+
+impl WebSocket {
+    /// The next message from the peer; `None` once the connection is over (the peer closed, the connection broke,
+    /// it missed its heartbeat, or the server is shutting down).
+    pub async fn recv(&mut self) -> Option<Message> {
+        self.rx.recv().await
+    }
+
+    /// Queues `message` for the peer, waiting up to `send_timeout_ms` for space. A peer that leaves the queue full that
+    /// long is a slow consumer: the session is dropped and [`SendError::SlowConsumer`] returned.
+    ///
+    /// # Errors
+    /// See [`SendError`].
+    pub async fn send(&self, message: Message) -> std::result::Result<(), SendError> {
+        match self
+            .tx
+            .send_timeout(Outgoing::Data(message), self.send_timeout)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::SendTimeoutError::Closed(_)) => Err(SendError::Closed),
+            Err(mpsc::error::SendTimeoutError::Timeout(_)) => {
+                self.ended.cancel();
+                Err(SendError::SlowConsumer)
+            }
+        }
+    }
+
+    /// Queues `message` without waiting.
+    ///
+    /// # Errors
+    /// [`SendError::Full`] when the queue is full (the session stays open) or [`SendError::Closed`].
+    pub fn try_send(&self, message: Message) -> std::result::Result<(), SendError> {
+        self.tx
+            .try_send(Outgoing::Data(message))
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => SendError::Full,
+                mpsc::error::TrySendError::Closed(_) => SendError::Closed,
+            })
+    }
+
+    /// Starts the close handshake with `code` (`1000` normal) and `reason` (at most 123 bytes), then ends the session.
+    pub async fn close(self, code: u16, reason: &str) {
+        let reason: String = reason.chars().take(100).collect();
+        let _ = self
+            .tx
+            .send_timeout(Outgoing::Close(code, reason), self.send_timeout)
+            .await;
+    }
+
+    /// Resolves when the connection is over. Rarely needed: the handler future is dropped at that moment anyway.
+    pub async fn closed(&self) {
+        self.ended.cancelled().await;
+    }
+
+    /// The TCP peer address (behind a proxy this is the proxy: see `steelwake-auth`'s trusted-proxy policy).
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.peer
+    }
+
+    /// The negotiated sub-protocol.
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
+    }
+}
+
+/// A validated upgrade request. [`WebSocketUpgrade::on_upgrade`] turns it into the `101` response.
+#[derive(Debug)]
+pub struct WebSocketUpgrade {
+    response: Response,
+    on_upgrade: OnUpgrade,
+    permit: OwnedSemaphorePermit,
+    protocol: Option<String>,
+    settings: Arc<WsSettings>,
+    shutdown: Shutdown,
+    peer: Option<SocketAddr>,
+}
+
+fn header_has_token(headers: &http::HeaderMap, name: HeaderName, token: &str) -> bool {
+    headers.get_all(name).iter().any(|v| {
+        v.to_str()
+            .is_ok_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case(token)))
+    })
+}
+
+fn bad_upgrade(detail: &'static str) -> AppError {
+    AppError::bad_request(detail)
+}
+
+impl Realtime {
+    /// Validates a WebSocket upgrade request and reserves a connection slot.
+    ///
+    /// Checks, in order: `GET` over HTTP/1.1, `Connection: upgrade`, `Upgrade: websocket`,
+    /// `Sec-WebSocket-Version: 13` (else `426` advertising `13`), a 16-byte base64 `Sec-WebSocket-Key`, the **origin
+    /// policy** (`403`), the connection cap (`503`), and that the connection really can be upgraded.
+    ///
+    /// # Errors
+    /// `400`, `403`, `426` or `503` as above. Authentication is not checked here: put a `steelwake-auth` hook on the
+    /// route so it runs before this.
+    pub fn upgrade(&self, ctx: &mut Context) -> Result<WebSocketUpgrade> {
+        let settings = Arc::new(self.ws.clone());
+        if ctx.method() != Method::GET {
+            return Err(bad_upgrade("A WebSocket upgrade must use GET."));
+        }
+        if ctx.version() != Version::HTTP_11 {
+            return Err(bad_upgrade(
+                "WebSockets require HTTP/1.1 (WebSocket over HTTP/2 is not supported).",
+            ));
+        }
+        let headers = ctx.headers();
+        if !header_has_token(headers, CONNECTION, "upgrade")
+            || !header_has_token(headers, UPGRADE, "websocket")
+        {
+            return Err(bad_upgrade("This endpoint requires a WebSocket upgrade."));
+        }
+        // Duplicated version or key headers are ambiguous (which one counts?): refuse them.
+        if headers.get_all(SEC_WEBSOCKET_VERSION).iter().count() > 1
+            || headers.get_all(SEC_WEBSOCKET_KEY).iter().count() > 1
+        {
+            return Err(bad_upgrade("Duplicated WebSocket handshake headers."));
+        }
+        if headers
+            .get(SEC_WEBSOCKET_VERSION)
+            .and_then(|v| v.to_str().ok())
+            != Some("13")
+        {
+            return Err(
+                AppError::from_code(&UPGRADE_REQUIRED, "Unsupported WebSocket version.")
+                    .with_header(SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13")),
+            );
+        }
+        let Some(key) = headers
+            .get(SEC_WEBSOCKET_KEY)
+            .and_then(|v| v.to_str().ok())
+            .filter(|k| {
+                k.len() == 24
+                    && k.ends_with("==")
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            })
+            .map(str::to_owned)
+        else {
+            return Err(bad_upgrade(
+                "The Sec-WebSocket-Key header is missing or malformed.",
+            ));
+        };
+
+        // Origin policy: browsers always send Origin, and WebSockets are not subject to the same-origin policy,
+        // so an unlisted Origin must be refused here or any web page could open a socket with the visitor's cookies.
+        match headers.get(ORIGIN) {
+            Some(origin) => {
+                let allowed = origin.to_str().ok().is_some_and(|o| {
+                    settings
+                        .allowed_origins
+                        .iter()
+                        .any(|a| *a == o.to_ascii_lowercase())
+                });
+                if !allowed {
+                    tracing::debug!(target: "steelwake_realtime", "WebSocket upgrade refused: origin not allowed");
+                    return Err(AppError::forbidden(
+                        "This origin is not allowed to open a WebSocket.",
+                    ));
+                }
+            }
+            None if !settings.allow_missing_origin => {
+                return Err(AppError::forbidden("An Origin header is required."));
+            }
+            None => {}
+        }
+
+        let protocol = headers
+            .get_all(SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .find(|offered| settings.protocols.iter().any(|p| p == offered))
+            .map(str::to_owned);
+        if !settings.protocols.is_empty()
+            && protocol.is_none()
+            && headers.contains_key(SEC_WEBSOCKET_PROTOCOL)
+        {
+            return Err(bad_upgrade(
+                "None of the offered WebSocket sub-protocols is supported.",
+            ));
+        }
+
+        let permit = self.acquire()?;
+        let on_upgrade = ctx
+            .extensions_mut()
+            .remove::<OnUpgrade>()
+            .ok_or_else(|| bad_upgrade("This connection cannot be upgraded."))?;
+        let shutdown = ctx.extensions().get::<Shutdown>().cloned().ok_or_else(|| {
+            AppError::internal("no server shutdown handle: WebSockets need the network server")
+        })?;
+        let peer = ctx.extensions().get::<PeerAddr>().map(|p| p.0);
+
+        let mut response = Response::empty(StatusCode::SWITCHING_PROTOCOLS)
+            .with_header(UPGRADE, HeaderValue::from_static("websocket"))
+            .with_header(CONNECTION, HeaderValue::from_static("Upgrade"))
+            .with_header(
+                SEC_WEBSOCKET_ACCEPT,
+                HeaderValue::from_str(&derive_accept_key(key.as_bytes()))
+                    .map_err(AppError::internal)?,
+            );
+        if let Some(protocol) = &protocol {
+            response = response.with_header(
+                SEC_WEBSOCKET_PROTOCOL,
+                HeaderValue::from_str(protocol).map_err(AppError::internal)?,
+            );
+        }
+        Ok(WebSocketUpgrade {
+            response,
+            on_upgrade,
+            permit,
+            protocol,
+            settings,
+            shutdown,
+            peer,
+        })
+    }
+}
+
+impl WebSocketUpgrade {
+    /// The sub-protocol that will be negotiated.
+    pub fn protocol(&self) -> Option<&str> {
+        self.protocol.as_deref()
+    }
+
+    /// Returns the `101` response and, once it has been sent, runs `handler` with the session.
+    ///
+    /// The handler future is **dropped** when the connection ends for any reason, so state it owns is cleaned up by
+    /// `Drop`. It runs on the server's tracked tasks: shutdown signals the session, sends `1001 Going Away` and waits.
+    pub fn on_upgrade<F, Fut>(self, handler: F) -> Response
+    where
+        F: FnOnce(WebSocket) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let Self {
+            response,
+            on_upgrade,
+            permit,
+            protocol,
+            settings,
+            shutdown,
+            peer,
+        } = self;
+        let spawner = shutdown.clone();
+        spawner.spawn(async move {
+            let upgraded = match on_upgrade.await {
+                Ok(upgraded) => upgraded,
+                Err(error) => {
+                    tracing::debug!(target: "steelwake_realtime", %error, "WebSocket upgrade did not complete");
+                    return;
+                }
+            };
+            let _permit = permit;
+            run_session(TokioIo::new(upgraded), settings, shutdown, peer, protocol, handler).await;
+        });
+        response
+    }
+}
+
+fn close_code_for(error: &WsError) -> Option<CloseCode> {
+    match error {
+        WsError::Capacity(_) => Some(CloseCode::Size),
+        WsError::Utf8(_) => Some(CloseCode::Invalid),
+        WsError::Protocol(_) => Some(CloseCode::Protocol),
+        _ => None,
+    }
+}
+
+async fn run_session<IO, F, Fut>(
+    io: IO,
+    settings: Arc<WsSettings>,
+    shutdown: Shutdown,
+    peer: Option<SocketAddr>,
+    protocol: Option<String>,
+    handler: F,
+) where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    F: FnOnce(WebSocket) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let library = WsLibConfig::default()
+        .max_message_size(Some(settings.max_message_bytes))
+        .max_frame_size(Some(settings.max_frame_bytes))
+        // Every frame is flushed as soon as it is written, so nothing is buffered between sends; the maximum only
+        // has to stay above the (zero) buffer size, which the library asserts.
+        .write_buffer_size(0)
+        .max_write_buffer_size(
+            settings
+                .max_message_bytes
+                .saturating_mul(2)
+                .saturating_add(64 * 1024),
+        );
+    let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(library)).await;
+    let (mut sink, mut stream) = socket.split();
+
+    let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(settings.send_queue);
+    let (in_tx, in_rx) = mpsc::channel::<Message>(settings.recv_queue);
+    let ended = CancellationToken::new();
+    let handle = WebSocket {
+        tx: out_tx,
+        rx: in_rx,
+        ended: ended.clone(),
+        send_timeout: settings.send_timeout,
+        peer,
+        protocol,
+    };
+    // The handler runs as its own tracked task and is dropped (cancelled) the moment the session ends.
+    shutdown.spawn({
+        let ended = ended.clone();
+        async move {
+            tokio::select! {
+                () = handler(handle) => {}
+                () = ended.cancelled() => {}
+            }
+        }
+    });
+
+    let mut heartbeat = tokio::time::interval(settings.heartbeat);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.reset();
+    // One inbound message that the handler's queue had no room for yet. While it is held the socket is not read
+    // (TCP backpressure reaches the peer) but outgoing messages keep flowing, so a handler that is busy sending
+    // cannot deadlock against the receive queue. It is bounded by `send_timeout`.
+    let mut pending: Option<(Message, Instant)> = None;
+    let mut awaiting_pong: Option<Instant> = None;
+    let mut closing_until: Option<Instant> = None;
+    let mut shutdown_sent = false;
+    let mut counter: u32 = 0;
+
+    // A frame write that may not stall forever: a peer that is not reading must not pin this task.
+    async fn write<S>(sink: &mut S, message: WsMessage, timeout: Duration) -> bool
+    where
+        S: futures_util::Sink<WsMessage, Error = WsError> + Unpin,
+    {
+        matches!(
+            tokio::time::timeout(timeout, sink.send(message)).await,
+            Ok(Ok(()))
+        )
+    }
+    let close = |code: CloseCode, reason: &str| {
+        WsMessage::Close(Some(CloseFrame {
+            code,
+            reason: reason.to_owned().into(),
+        }))
+    };
+
+    loop {
+        let closing_deadline = closing_until;
+        tokio::select! {
+            biased;
+            () = ended.cancelled() => break,
+            () = shutdown.requested(), if !shutdown_sent => {
+                shutdown_sent = true;
+                if !write(&mut sink, close(CloseCode::Away, "server shutting down"), settings.close_timeout).await {
+                    break;
+                }
+                closing_until = Some(Instant::now() + settings.close_timeout);
+            }
+            () = async {
+                match closing_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => break,
+            () = async {
+                match &pending {
+                    Some((_, since)) => tokio::time::sleep_until(*since + settings.send_timeout).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // The handler is not consuming: stop reading instead of buffering without bound.
+                let _ = write(&mut sink, close(CloseCode::Policy, "receiver too slow"), settings.close_timeout).await;
+                break;
+            }
+            room = in_tx.reserve(), if pending.is_some() => match room {
+                Ok(slot) => {
+                    if let Some((message, _)) = pending.take() {
+                        slot.send(message);
+                    }
+                }
+                Err(_) => break, // the handler is gone
+            },
+            incoming = stream.next(), if pending.is_none() => match incoming {
+                None | Some(Ok(WsMessage::Close(_))) => break,
+                Some(Err(error)) => {
+                    tracing::debug!(target: "steelwake_realtime", %error, "WebSocket read failed");
+                    if let Some(code) = close_code_for(&error) {
+                        let _ = write(&mut sink, close(code, "invalid frame"), settings.close_timeout).await;
+                    }
+                    break;
+                }
+                Some(Ok(message)) => {
+                    awaiting_pong = None; // any traffic proves the peer is alive
+                    let forwarded = match message {
+                        WsMessage::Text(text) => Some(Message::Text(text.to_string())),
+                        WsMessage::Binary(bytes) => Some(Message::Binary(bytes)),
+                        // Pings are answered by the protocol layer, pongs only count as liveness.
+                        _ => None,
+                    };
+                    if let Some(message) = forwarded {
+                        match in_tx.try_send(message) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(message)) => pending = Some((message, Instant::now())),
+                            Err(mpsc::error::TrySendError::Closed(_)) => break, // the handler is gone
+                        }
+                    }
+                }
+            },
+            outgoing = out_rx.recv(), if closing_until.is_none() => match outgoing {
+                None => {
+                    // The handler finished and dropped its end: close normally.
+                    if !write(&mut sink, close(CloseCode::Normal, ""), settings.close_timeout).await {
+                        break;
+                    }
+                    closing_until = Some(Instant::now() + settings.close_timeout);
+                }
+                Some(Outgoing::Data(message)) => {
+                    let frame = match message {
+                        Message::Text(text) => WsMessage::text(text),
+                        Message::Binary(bytes) => WsMessage::Binary(bytes),
+                    };
+                    if !write(&mut sink, frame, settings.send_timeout).await {
+                        tracing::debug!(target: "steelwake_realtime", "WebSocket write failed or stalled; dropping the peer");
+                        break;
+                    }
+                }
+                Some(Outgoing::Close(code, reason)) => {
+                    let frame = WsMessage::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }));
+                    if !write(&mut sink, frame, settings.close_timeout).await {
+                        break;
+                    }
+                    closing_until = Some(Instant::now() + settings.close_timeout);
+                }
+            },
+            _ = heartbeat.tick() => {
+                if let Some(sent) = awaiting_pong {
+                    if sent.elapsed() >= settings.pong_timeout {
+                        tracing::debug!(target: "steelwake_realtime", "WebSocket peer missed its heartbeat; dropping it");
+                        break;
+                    }
+                } else {
+                    counter = counter.wrapping_add(1);
+                    if !write(&mut sink, WsMessage::Ping(Bytes::copy_from_slice(&counter.to_be_bytes())), settings.send_timeout).await {
+                        break;
+                    }
+                    awaiting_pong = Some(Instant::now());
+                }
+            }
+        }
+    }
+    // Wake the handler (it is dropped) and release the slot; the socket closes as `sink`/`stream` drop.
+    ended.cancel();
+}

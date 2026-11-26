@@ -1,0 +1,5 @@
+error: `validate` applies to fields, not to the type
+ --> tests/compile/fail/validate_on_type.rs:3:1
+  |
+3 | #[validate(email)]
+  | ^^^^^^^^^^^^^^^^^^

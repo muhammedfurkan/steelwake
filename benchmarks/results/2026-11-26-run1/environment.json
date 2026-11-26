@@ -1,0 +1,50 @@
+{
+  "timestamp_utc": "2026-11-26T03:31:37Z",
+  "machine": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "cpu": "Apple M2 Pro",
+    "logical_cpus": "12",
+    "memory_bytes": "17179869184",
+    "load_average_before": [
+      5.17529296875,
+      4.640625,
+      3.95654296875
+    ]
+  },
+  "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=8192099)\t100%; charged; 0:00 remaining present: true",
+  "toolchain": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "node": "v26.13.1",
+    "go": "go version go1.27.4 darwin/arm64"
+  },
+  "rust_crate_versions": {
+    "actix-web": "4.20.0",
+    "axum": "0.8.9",
+    "hyper": "1.13.0",
+    "serde_json": "1.0.154",
+    "tokio": "1.54.1",
+    "steelwake": "0.0.0",
+    "steelwake-core": "0.0.0"
+  },
+  "fastify_version": "5.12.8",
+  "fiber_version": "github.com/gofiber/fiber/v2 v2.52.16",
+  "parameters": {
+    "servers": "hyper,axum,actix,steelwake,fastify,fiber",
+    "routes": "plaintext,json,path_query,post_valid,post_invalid,not_found",
+    "runs": 5,
+    "duration": 8.0,
+    "warmup": 2.0,
+    "connections": 64,
+    "loadgen_threads": 4,
+    "workers": 4,
+    "seed": 1,
+    "out": "results/2026-11-26-run1"
+  },
+  "caveats": [
+    "Server and load generator share one machine (12 logical CPUs, 4 server workers, 4 load-generator threads); macOS cannot pin CPUs.",
+    "Closed loop: percentiles are service time under N concurrent keep-alive connections, not latency at a fixed arrival rate.",
+    "Fastify is one Node process (single event-loop thread); Fiber uses GOMAXPROCS=4; the Rust servers use 4 runtime workers.",
+    "Responses differ in headers (Steelwake adds x-request-id and date; see response_headers in raw.jsonl) and in error bodies (Steelwake: problem+json; others: empty).",
+    "Debug builds are not used: all Rust binaries are release (thin LTO, codegen-units=1)."
+  ]
+}

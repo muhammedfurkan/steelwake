@@ -1,0 +1,5 @@
+error: only enums with unit variants are supported (data-carrying variants have no faithful single schema)
+ --> tests/compile/fail/data_enum.rs:4:5
+  |
+4 |     Circle { radius: f64 },
+  |     ^^^^^^^^^^^^^^^^^^^^^^

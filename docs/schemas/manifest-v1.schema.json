@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://steelwake.invalid/schemas/manifest-v1.schema.json",
+  "title": "Steelwake agent manifest, schema version 1.0",
+  "description": "Written by hand. A reader must reject another MAJOR schema_version and ignore unknown fields of a later 1.x manifest; this schema is strict because it describes exactly what 1.0 writers emit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "framework_version", "project", "modules", "routes", "providers", "plugins", "errors", "tests", "warnings", "schemas", "fingerprint"],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "framework_version": { "type": "string", "minLength": 1 },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": { "name": { "type": "string" } }
+    },
+    "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } },
+    "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
+    "providers": { "type": "array", "items": { "$ref": "#/$defs/provider" } },
+    "plugins": { "type": "array", "items": { "$ref": "#/$defs/plugin" } },
+    "errors": { "type": "array", "items": { "$ref": "#/$defs/error" } },
+    "tests": { "type": "array", "items": { "$ref": "#/$defs/test" } },
+    "warnings": { "type": "array", "items": { "$ref": "#/$defs/warning" } },
+    "schemas": { "type": "object", "additionalProperties": { "type": ["object", "boolean"] } },
+    "fingerprint": {
+      "description": "null only in an unsealed manifest (what a project binary prints); a stored manifest is always sealed.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "descriptor", "generated_revision"],
+          "properties": {
+            "source": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+            "descriptor": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "generated_revision": { "type": "string", "pattern": "^[0-9a-f]{12}$" }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "source": {
+      "description": "path:line relative to the Cargo workspace root, or external:<file>:line. Never absolute.",
+      "type": ["string", "null"],
+      "pattern": "^(external:)?[^/\\\\:~][^\\\\:]*:[0-9]+$"
+    },
+    "stringList": { "type": "array", "items": { "type": "string" } },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "path", "prefix", "parent", "exports"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "path": { "type": ["string", "null"] },
+        "prefix": { "type": "string" },
+        "parent": { "type": ["string", "null"] },
+        "exports": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "method", "path", "module_id", "handler", "source", "operation_id", "auth", "input_schema", "output_schema", "statuses", "hooks"],
+      "properties": {
+        "id": { "type": "string" },
+        "method": { "type": "string" },
+        "path": { "type": "string", "pattern": "^/" },
+        "module_id": { "type": "string" },
+        "handler": { "type": "string" },
+        "source": { "$ref": "#/$defs/source" },
+        "operation_id": { "type": ["string", "null"] },
+        "auth": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stringList" }] },
+        "input_schema": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["parameters", "body"],
+              "properties": {
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "in", "required", "schema"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "in": { "enum": ["path", "query"] },
+                      "required": { "type": "boolean" },
+                      "schema": { "type": ["object", "boolean"] }
+                    }
+                  }
+                },
+                "body": { "type": ["object", "boolean", "null"] }
+              }
+            }
+          ]
+        },
+        "output_schema": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "propertyNames": { "pattern": "^[1-5][0-9]{2}$" },
+              "additionalProperties": { "type": ["object", "boolean", "null"] }
+            }
+          ]
+        },
+        "statuses": { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 } },
+        "hooks": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stringList" }] }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "scope", "kind", "dependencies", "visibility", "plugin", "source"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "scope": { "type": "string" },
+        "kind": { "enum": ["value", "factory"] },
+        "dependencies": { "$ref": "#/$defs/stringList" },
+        "visibility": { "enum": ["module", "exported"] },
+        "plugin": { "type": ["string", "null"] },
+        "source": { "$ref": "#/$defs/source" }
+      }
+    },
+    "plugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "module_id", "requires", "provides"],
+      "properties": {
+        "id": { "type": "string" },
+        "version": { "type": "string" },
+        "module_id": { "type": "string" },
+        "requires": { "$ref": "#/$defs/stringList" },
+        "provides": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "doc", "status", "phase"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "doc": { "type": ["string", "null"] },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "phase": { "enum": ["startup", "runtime", "application"] }
+      }
+    },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "module_id"],
+      "properties": {
+        "id": { "type": "string" },
+        "path": { "type": "string", "pattern": "^[^/\\\\][^\\\\]*$" },
+        "module_id": { "type": ["string", "null"] }
+      }
+    },
+    "warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "location"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^MAN-W[0-9]{3}$" },
+        "message": { "type": "string" },
+        "location": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

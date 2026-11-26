@@ -1,0 +1,60 @@
+[package]
+name = "steelwake-telemetry"
+description = "Observability for Steelwake: request spans correlated with the request ID, bounded-cardinality metrics by route template, liveness vs readiness, Prometheus text and optional OTLP/HTTP export."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# OTLP/HTTP (JSON) metrics push to a collector, http:// or https:// (rustls, ring).
+otlp = [
+    "dep:bytes",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:tokio-rustls",
+    "tokio/net",
+]
+
+[dependencies]
+steelwake-core = { workspace = true, features = ["server"] }
+futures-util.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio-util.workspace = true
+tracing.workspace = true
+bytes = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true, features = ["http1", "client"] }
+hyper-util = { workspace = true, optional = true, features = ["tokio"] }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+tokio-rustls = { workspace = true, optional = true }
+
+[dev-dependencies]
+steelwake-auth = { path = "../steelwake-auth" }
+steelwake-redis = { path = "../steelwake-redis", features = ["testing"] }
+steelwake-testing = { workspace = true, features = ["server"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
+
+[[test]]
+name = "telemetry"
+
+[[test]]
+name = "otlp"
+required-features = ["otlp"]
+
+[lints]
+workspace = true

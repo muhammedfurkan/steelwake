@@ -1,0 +1,46 @@
+[package]
+name = "steelwake"
+description = "Steelwake: a human-first, agent-first Rust backend framework (provisional name)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+default = ["server"]
+server = ["steelwake-core/server"]
+# TLS (rustls, ring) with HTTP/2 negotiated by ALPN.
+tls = ["server", "steelwake-core/tls"]
+
+[dependencies]
+steelwake-core.workspace = true
+steelwake-macros.workspace = true
+http.workspace = true
+
+[[test]]
+name = "tls"
+required-features = ["tls"]
+
+[dev-dependencies]
+bytes.workspace = true
+h2 = "0.4"
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "http2", "client"] }
+hyper-util = { workspace = true, features = ["tokio", "http2", "client"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+trybuild = "1"
+futures-util.workspace = true
+http.workspace = true
+tower-layer = "0.3.3"
+tower-service.workspace = true
+steelwake-testing = { workspace = true, features = ["server"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

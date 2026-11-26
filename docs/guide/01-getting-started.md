@@ -1,0 +1,109 @@
+# Getting started
+
+> Steelwake is a **release candidate under evaluation, not a released framework**: nothing is published, the name has no trademark clearance ([ADR 0026](../adr/0026-rename-to-steelwake.md)), and an independent security review is still required ([threat model](../threat-model.md)).
+
+## A first service
+
+```rust,no_run
+use steelwake::prelude::*;
+
+async fn get_user(ctx: Context) -> Result<Response> {
+    let id = ctx.param::<u64>("id")?;
+    Response::json(&serde_json::json!({ "id": id }))
+}
+
+# async fn run() -> Result<()> {
+let mut app = App::new();
+app.get("/", || async { "Hello World" })?;
+app.get("/users/{id}", get_user)?;
+app.listen(3000).await
+# }
+```
+
+Everything is *declared* first and only started by `build`/`listen`: no provider factory runs, nothing binds a port and no
+file is opened until then. `App::describe` validates the same declarations without running any provider code (that is what
+`steelwake check`, `steelwake routes` and the manifest use).
+
+## Typed handlers
+
+Handlers are async functions whose arguments say what they need.
+
+```rust
+use serde::{Deserialize, Serialize};
+use steelwake::prelude::*;
+
+#[derive(Deserialize)]
+struct Page {
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct User {
+    id: u64,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct NewUser {
+    name: String,
+}
+
+async fn list(Query(page): Query<Page>) -> Json<Vec<User>> {
+    let _ = page.limit;
+    Json(vec![])
+}
+
+async fn show(Path(id): Path<u64>) -> Result<Json<User>> {
+    if id == 0 {
+        return Err(AppError::not_found("no such user"));
+    }
+    Ok(Json(User { id, name: "Ada".into() }))
+}
+
+async fn create(Body(input): Body<NewUser>) -> Result<(StatusCode, Json<User>)> {
+    if input.name.trim().is_empty() {
+        return Err(AppError::unprocessable("name must not be empty"));
+    }
+    Ok((StatusCode::CREATED, Json(User { id: 1, name: input.name })))
+}
+
+# async fn run() -> Result<()> {
+let mut app = App::new();
+app.get("/users", list)?;
+app.get("/users/{id}", show)?;
+app.post("/users", create)?;
+let _running = app.build().await?;
+# Ok(())
+# }
+```
+
+* A path parameter that does not parse (`/users/abc` for a `u64`) is a `400` that does not echo the input; a malformed
+  or non-matching JSON body is `400`/`422`; both are RFC 9457 `application/problem+json` (see `docs/errors.md`).
+* Route precedence is static, then `{param}`, then `{*wildcard}`; `/users` and `/users/` are different paths; an unknown
+  path is `404`, a known path with another method is `405` with a deterministic `Allow` header; `HEAD` falls back to
+  `GET`; `OPTIONS` is automatic for matched routes.
+* Limits are on by default: body size (declared and chunked), header size and read timeout, handler deadline, connection
+  count and load shedding. They are fields of `ServerConfig`.
+
+## Testing without a socket (or with one)
+
+`steelwake-testing` runs requests through the *same* service path as the server, in process, or over a real socket:
+
+```rust
+use steelwake::prelude::*;
+use steelwake_testing::TestClient;
+
+# async fn run() -> Result<()> {
+let mut app = App::new();
+app.get("/", || async { "Hello World" })?;
+let running = app.build().await?;
+let client = TestClient::new(&running);
+let response = client.get("/").send().await.unwrap();
+assert_eq!(response.text(), "Hello World");
+# Ok(())
+# }
+```
+
+## Next
+`02-modules-and-services.md` (modules, scopes, providers, hooks), `03-schema-and-openapi.md` (validation, OpenAPI, SDK),
+`04-cli-and-mcp.md`, `../feature-matrix.md`, `../errors.md`, and the migration guides in `../migration/`.

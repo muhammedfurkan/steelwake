@@ -1,0 +1,11 @@
+[package]
+name = "steelwake-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+steelwake = { path = "../../../crates/steelwake", features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

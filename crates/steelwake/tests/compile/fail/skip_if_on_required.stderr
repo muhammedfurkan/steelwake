@@ -1,0 +1,5 @@
+error: `skip_serializing_if` is only supported on `Option` fields (elsewhere it makes a required response property optional)
+ --> tests/compile/fail/skip_if_on_required.rs:4:13
+  |
+4 |     #[serde(skip_serializing_if = "String::is_empty")]
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

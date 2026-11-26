@@ -1,0 +1,5 @@
+error: unknown validator; expected length, range, email, pattern, custom or nested
+ --> tests/compile/fail/unknown_validator.rs:4:16
+  |
+4 |     #[validate(frobnicate)]
+  |                ^^^^^^^^^^

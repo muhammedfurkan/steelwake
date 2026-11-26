@@ -1,0 +1,70 @@
+[package]
+name = "steelwake-core"
+description = "Steelwake core: application builder, router, context, extraction, responses and errors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+default = ["server"]
+# Hyper/Tokio network server (listen/serve). Without it the app still builds
+# into an in-process Tower service, which is what the test client uses.
+server = [
+    "dep:hyper",
+    "dep:hyper-util",
+    "tokio/macros",
+    "tokio/net",
+    "tokio/signal",
+    "tokio-util/rt",
+]
+
+# TLS (rustls with the `ring` provider) and HTTP/2, negotiated by ALPN. Off by default.
+tls = [
+    "server",
+    "hyper/http2",
+    "hyper-util/http2",
+    "dep:rustls",
+    "dep:tokio-rustls",
+]
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+matchit.workspace = true
+regex-lite.workspace = true
+email_address.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_ignored.workspace = true
+serde_path_to_error.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-util.workspace = true
+tower = { workspace = true, features = ["util", "timeout", "load-shed"] }
+tower-layer = "0.3.3"
+tower-service.workspace = true
+tracing.workspace = true
+
+hyper = { workspace = true, optional = true, features = ["http1", "server"] }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true, features = ["tokio", "server", "service", "http1"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "net", "io-util"] }
+tower = { workspace = true, features = ["util", "limit", "timeout", "load-shed"] }
+steelwake-testing = { workspace = true, features = ["server"] }
+proptest.workspace = true
+trybuild = "1"
+
+[lints]
+workspace = true

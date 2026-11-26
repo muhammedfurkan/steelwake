@@ -1,0 +1,14 @@
+# Benchmark workspace: deliberately separate from the framework workspace (own lockfile, own target directory) so that the
+# comparison frameworks never enter the framework's dependency audit, MSRV job or gate. See README.md.
+[workspace]
+resolver = "3"
+members = ["loadgen", "apps/hyper-raw", "apps/axum-app", "apps/actix-app", "apps/steelwake-app"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

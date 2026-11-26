@@ -1,0 +1,25 @@
+{
+  "Address": {
+    "type": "object",
+    "properties": { "zip": { "type": "string", "minLength": 5, "maxLength": 5 } },
+    "required": ["zip"]
+  },
+  "Role": { "type": "string", "enum": ["admin", "reader"] },
+  "CreateUser": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "name": { "type": "string", "minLength": 3, "maxLength": 100, "description": "Display name" },
+      "email": { "type": "string", "format": "email" },
+      "age": { "type": ["integer", "null"], "format": "int32", "minimum": 18, "maximum": 120 },
+      "password": { "type": "string", "minLength": 8, "writeOnly": true },
+      "handleName": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+      "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 3 },
+      "address": { "$ref": "#/components/schemas/Address" },
+      "others": { "type": "array", "items": { "$ref": "#/components/schemas/Address" } },
+      "role": { "$ref": "#/components/schemas/Role" },
+      "score": { "type": "number", "format": "double" }
+    },
+    "required": ["name", "email", "password", "handleName", "address", "others", "role", "score"]
+  }
+}
