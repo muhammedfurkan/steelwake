@@ -58,6 +58,7 @@ impl InFlight {
     }
 
     /// Takes a slot without a guard; the caller must [`Self::release`] it exactly once.
+    #[cfg(feature = "server")]
     pub(crate) fn acquire(&self) -> bool {
         let mut seen = self.active.load(Ordering::Relaxed);
         loop {
@@ -77,10 +78,12 @@ impl InFlight {
     }
 
     /// Whether a request would be shed right now (a hint: slots may free or fill the next instant).
+    #[cfg(feature = "server")]
     pub(crate) fn is_full(&self) -> bool {
         self.active.load(Ordering::Relaxed) >= self.limit
     }
 
+    #[cfg(feature = "server")]
     pub(crate) fn release(&self) {
         self.active.fetch_sub(1, Ordering::AcqRel);
     }
