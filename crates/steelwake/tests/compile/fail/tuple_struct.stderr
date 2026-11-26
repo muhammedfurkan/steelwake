@@ -1,0 +1,5 @@
+error: only structs with named fields are supported
+ --> tests/compile/fail/tuple_struct.rs:3:8
+  |
+3 | struct Pair(u8, u8);
+  |        ^^^^

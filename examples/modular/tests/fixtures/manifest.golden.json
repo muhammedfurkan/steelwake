@@ -1,0 +1,29 @@
+{
+  "modules": [
+    { "id": "root", "name": "root", "path": null, "prefix": "", "parent": null, "exports": [] },
+    { "id": "users", "name": "users", "path": "users", "prefix": "/users", "parent": "root", "exports": ["example_modular::UserService"] },
+    { "id": "admin", "name": "admin", "path": "admin", "prefix": "/admin", "parent": "root", "exports": [] }
+  ],
+  "routes": [
+    { "id": "GET /health", "method": "GET", "path": "/health", "module_id": "root", "handler": "example_modular::app::{{closure}}", "source": "examples/modular/src/lib.rs:LINE", "operation_id": null, "auth": null, "input_schema": null, "output_schema": null, "statuses": [], "hooks": null },
+    { "id": "POST /users", "method": "POST", "path": "/users", "module_id": "users", "handler": "example_modular::create_user", "source": "examples/modular/src/lib.rs:LINE", "operation_id": null, "auth": null, "input_schema": null, "output_schema": null, "statuses": [], "hooks": null },
+    { "id": "GET /users/{id}", "method": "GET", "path": "/users/{id}", "module_id": "users", "handler": "example_modular::get_user", "source": "examples/modular/src/lib.rs:LINE", "operation_id": null, "auth": null, "input_schema": null, "output_schema": null, "statuses": [], "hooks": null },
+    { "id": "GET /admin/stats", "method": "GET", "path": "/admin/stats", "module_id": "admin", "handler": "example_modular::stats", "source": "examples/modular/src/lib.rs:LINE", "operation_id": null, "auth": null, "input_schema": null, "output_schema": null, "statuses": [], "hooks": null }
+  ],
+  "providers": [
+    { "id": "root::example_modular::AuditCounter", "type": "example_modular::AuditCounter", "scope": "root", "kind": "value", "dependencies": [], "visibility": "module", "plugin": "audit", "source": "examples/modular/src/lib.rs:LINE" },
+    { "id": "users::example_modular::UserStore", "type": "example_modular::UserStore", "scope": "users", "kind": "value", "dependencies": [], "visibility": "module", "plugin": null, "source": "examples/modular/src/lib.rs:LINE" },
+    { "id": "users::example_modular::UserService", "type": "example_modular::UserService", "scope": "users", "kind": "factory", "dependencies": ["example_modular::UserStore"], "visibility": "exported", "plugin": null, "source": "examples/modular/src/lib.rs:LINE" }
+  ],
+  "plugins": [
+    { "id": "audit", "version": "0.1.0", "module_id": "root", "requires": [], "provides": ["example_modular::AuditCounter"] }
+  ],
+  "warnings": [
+    { "code": "MAN-W001", "message": "Hooks are not part of the descriptor, so `hooks` is null for every route.", "location": null },
+    { "code": "MAN-W002", "message": "Module source locations are not recorded; use the route and provider `source` fields.", "location": null },
+    { "code": "MAN-W003", "message": "Route is undocumented: auth, schemas and statuses are unknown.", "location": "GET /admin/stats" },
+    { "code": "MAN-W003", "message": "Route is undocumented: auth, schemas and statuses are unknown.", "location": "GET /health" },
+    { "code": "MAN-W003", "message": "Route is undocumented: auth, schemas and statuses are unknown.", "location": "GET /users/{id}" },
+    { "code": "MAN-W003", "message": "Route is undocumented: auth, schemas and statuses are unknown.", "location": "POST /users" }
+  ]
+}

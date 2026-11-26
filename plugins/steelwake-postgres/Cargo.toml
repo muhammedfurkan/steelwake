@@ -1,0 +1,38 @@
+[package]
+name = "steelwake-postgres"
+description = "PostgreSQL for Steelwake: a validated SQLx pool with bounded timeouts, transactions, error mapping and checksummed migrations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# A disposable local PostgreSQL for tests (needs the PostgreSQL server binaries on the machine).
+testing = ["dep:tempfile"]
+
+[dependencies]
+steelwake-core.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+# TLS through rustls with the `ring` provider (no C toolchain) and the operating system's trust store.
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "migrate", "tls-rustls-ring-native-roots"] }
+tempfile = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time", "sync", "rt"] }
+tracing.workspace = true
+
+[[test]]
+name = "tls"
+required-features = ["testing"]
+
+[dev-dependencies]
+serde_json.workspace = true
+toml.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
+
+[lints]
+workspace = true

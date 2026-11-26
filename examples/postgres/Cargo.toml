@@ -1,0 +1,35 @@
+[package]
+name = "example-postgres"
+description = "Users CRUD on PostgreSQL: unique email conflict, keyset pagination, transaction rollback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "example_postgres"
+path = "src/lib.rs"
+
+[[bin]]
+name = "example-postgres"
+path = "src/main.rs"
+
+[[bin]]
+name = "example-postgres-migrate"
+path = "src/bin/migrate.rs"
+
+[dependencies]
+steelwake = { workspace = true, features = ["server"] }
+steelwake-postgres = { path = "../../plugins/steelwake-postgres" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+steelwake-postgres = { path = "../../plugins/steelwake-postgres", features = ["testing"] }
+steelwake-testing = { workspace = true, features = ["server"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+
+[lints]
+workspace = true

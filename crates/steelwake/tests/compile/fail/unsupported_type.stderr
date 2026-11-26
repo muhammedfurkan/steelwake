@@ -1,0 +1,18 @@
+error[E0277]: `Duration` has no Steelwake schema
+ --> tests/compile/fail/unsupported_type.rs:4:14
+  |
+4 |     elapsed: std::time::Duration,
+  |              ^^^^^^^^^^^^^^^^^^^ this type cannot appear in a schema
+  |
+  = help: the trait `Schema` is not implemented for `Duration`
+  = note: derive `Schema` for it, or use a supported type (primitives, String, Option, Vec, maps with String keys)
+  = help: the following other types implement trait `Schema`:
+            Arc<T>
+            BTreeMap<std::string::String, V>
+            Box<T>
+            HashMap<std::string::String, V>
+            S
+            Vec<T>
+            bool
+            f32
+          and $N others

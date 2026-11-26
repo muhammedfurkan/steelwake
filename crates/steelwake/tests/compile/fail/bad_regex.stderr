@@ -1,0 +1,5 @@
+error: invalid or unsupported regex for `regex-lite`: found open group without closing ')'
+ --> tests/compile/fail/bad_regex.rs:4:26
+  |
+4 |     #[validate(pattern = "(unclosed")]
+  |                          ^^^^^^^^^^^

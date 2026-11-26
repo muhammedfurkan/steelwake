@@ -1,0 +1,5 @@
+error: `min` is greater than `max`
+ --> tests/compile/fail/min_gt_max.rs:4:16
+  |
+4 |     #[validate(length(min = 5, max = 2))]
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^

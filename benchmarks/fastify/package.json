@@ -1,0 +1,1 @@
+{ "name": "steelwake-bench-fastify", "private": true, "version": "0.0.0", "dependencies": { "fastify": "5.12.8" } }

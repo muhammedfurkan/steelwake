@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="818" viewBox="0 0 980 818" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">
+<rect width="980" height="818" fill="#ffffff"/>
+<text x="250" y="26" font-size="16" font-weight="600" fill="#111827">Requests per second (higher is better)</text>
+<text x="250" y="46" fill="#4b5563">median of 5 runs, 64 keep-alive connections, loopback, one machine (see benchmarks/README.md for the limits)</text>
+<rect x="250" y="54" width="10" height="10" fill="#8b9bb4"/><text x="264" y="63" fill="#374151">hyper</text>
+<rect x="322" y="54" width="10" height="10" fill="#6f87a8"/><text x="336" y="63" fill="#374151">axum</text>
+<rect x="386" y="54" width="10" height="10" fill="#a3b3c9"/><text x="400" y="63" fill="#374151">actix</text>
+<rect x="458" y="54" width="10" height="10" fill="#0f766e"/><text x="472" y="63" fill="#374151">steelwake</text>
+<rect x="562" y="54" width="10" height="10" fill="#c9b28a"/><text x="576" y="63" fill="#374151">fiber</text>
+<rect x="634" y="54" width="10" height="10" fill="#d6a5a5"/><text x="648" y="63" fill="#374151">fastify</text>
+<text x="240" y="141" text-anchor="end" fill="#111827" dominant-baseline="middle">GET /</text>
+<rect x="250" y="90" width="619.3" height="14" rx="2" fill="#8b9bb4"/>
+<text x="875.3" y="101" fill="#374151">187.9k</text>
+<rect x="250" y="107" width="595.3" height="14" rx="2" fill="#6f87a8"/>
+<text x="851.3" y="118" fill="#374151">180.6k</text>
+<rect x="250" y="124" width="587.8" height="14" rx="2" fill="#a3b3c9"/>
+<text x="843.8" y="135" fill="#374151">178.3k</text>
+<rect x="250" y="141" width="537.9" height="14" rx="2" fill="#0f766e"/>
+<text x="793.9" y="152" fill="#374151" font-weight="600">163.2k</text>
+<rect x="250" y="158" width="604.1" height="14" rx="2" fill="#c9b28a"/>
+<text x="860.1" y="169" fill="#374151">183.2k</text>
+<rect x="250" y="175" width="77.6" height="14" rx="2" fill="#d6a5a5"/>
+<text x="333.6" y="186" fill="#374151">23.5k</text>
+<text x="240" y="259" text-anchor="end" fill="#111827" dominant-baseline="middle">GET /json</text>
+<rect x="250" y="208" width="640.0" height="14" rx="2" fill="#8b9bb4"/>
+<text x="896.0" y="219" fill="#374151">194.1k</text>
+<rect x="250" y="225" width="596.5" height="14" rx="2" fill="#6f87a8"/>
+<text x="852.5" y="236" fill="#374151">180.9k</text>
+<rect x="250" y="242" width="610.8" height="14" rx="2" fill="#a3b3c9"/>
+<text x="866.8" y="253" fill="#374151">185.3k</text>
+<rect x="250" y="259" width="513.7" height="14" rx="2" fill="#0f766e"/>
+<text x="769.7" y="270" fill="#374151" font-weight="600">155.8k</text>
+<rect x="250" y="276" width="584.5" height="14" rx="2" fill="#c9b28a"/>
+<text x="840.5" y="287" fill="#374151">177.3k</text>
+<rect x="250" y="293" width="73.7" height="14" rx="2" fill="#d6a5a5"/>
+<text x="329.7" y="304" fill="#374151">22.4k</text>
+<text x="240" y="377" text-anchor="end" fill="#111827" dominant-baseline="middle">GET /users/42?verbose=true</text>
+<rect x="250" y="326" width="632.3" height="14" rx="2" fill="#8b9bb4"/>
+<text x="888.3" y="337" fill="#374151">191.8k</text>
+<rect x="250" y="343" width="579.0" height="14" rx="2" fill="#6f87a8"/>
+<text x="835.0" y="354" fill="#374151">175.6k</text>
+<rect x="250" y="360" width="603.7" height="14" rx="2" fill="#a3b3c9"/>
+<text x="859.7" y="371" fill="#374151">183.1k</text>
+<rect x="250" y="377" width="528.0" height="14" rx="2" fill="#0f766e"/>
+<text x="784.0" y="388" fill="#374151" font-weight="600">160.2k</text>
+<rect x="250" y="394" width="556.9" height="14" rx="2" fill="#c9b28a"/>
+<text x="812.9" y="405" fill="#374151">168.9k</text>
+<rect x="250" y="411" width="65.5" height="14" rx="2" fill="#d6a5a5"/>
+<text x="321.5" y="422" fill="#374151">19.9k</text>
+<text x="240" y="495" text-anchor="end" fill="#111827" dominant-baseline="middle">POST /items (valid)</text>
+<rect x="250" y="444" width="582.9" height="14" rx="2" fill="#8b9bb4"/>
+<text x="838.9" y="455" fill="#374151">176.8k</text>
+<rect x="250" y="461" width="570.6" height="14" rx="2" fill="#6f87a8"/>
+<text x="826.6" y="472" fill="#374151">173.1k</text>
+<rect x="250" y="478" width="572.5" height="14" rx="2" fill="#a3b3c9"/>
+<text x="828.5" y="489" fill="#374151">173.7k</text>
+<rect x="250" y="495" width="490.3" height="14" rx="2" fill="#0f766e"/>
+<text x="746.3" y="506" fill="#374151" font-weight="600">148.7k</text>
+<rect x="250" y="512" width="509.5" height="14" rx="2" fill="#c9b28a"/>
+<text x="765.5" y="523" fill="#374151">154.6k</text>
+<rect x="250" y="529" width="50.7" height="14" rx="2" fill="#d6a5a5"/>
+<text x="306.7" y="540" fill="#374151">15.4k</text>
+<text x="240" y="613" text-anchor="end" fill="#111827" dominant-baseline="middle">POST /items (invalid, 422)</text>
+<rect x="250" y="562" width="618.4" height="14" rx="2" fill="#8b9bb4"/>
+<text x="874.4" y="573" fill="#374151">187.6k</text>
+<rect x="250" y="579" width="586.6" height="14" rx="2" fill="#6f87a8"/>
+<text x="842.6" y="590" fill="#374151">178.0k</text>
+<rect x="250" y="596" width="614.0" height="14" rx="2" fill="#a3b3c9"/>
+<text x="870.0" y="607" fill="#374151">186.3k</text>
+<rect x="250" y="613" width="428.7" height="14" rx="2" fill="#0f766e"/>
+<text x="684.7" y="624" fill="#374151" font-weight="600">130.1k</text>
+<rect x="250" y="630" width="559.7" height="14" rx="2" fill="#c9b28a"/>
+<text x="815.7" y="641" fill="#374151">169.8k</text>
+<rect x="250" y="647" width="42.1" height="14" rx="2" fill="#d6a5a5"/>
+<text x="298.1" y="658" fill="#374151">12.8k</text>
+<text x="240" y="731" text-anchor="end" fill="#111827" dominant-baseline="middle">GET /nope (404)</text>
+<rect x="250" y="680" width="620.4" height="14" rx="2" fill="#8b9bb4"/>
+<text x="876.4" y="691" fill="#374151">188.2k</text>
+<rect x="250" y="697" width="622.7" height="14" rx="2" fill="#6f87a8"/>
+<text x="878.7" y="708" fill="#374151">188.9k</text>
+<rect x="250" y="714" width="616.7" height="14" rx="2" fill="#a3b3c9"/>
+<text x="872.7" y="725" fill="#374151">187.1k</text>
+<rect x="250" y="731" width="469.9" height="14" rx="2" fill="#0f766e"/>
+<text x="725.9" y="742" fill="#374151" font-weight="600">142.5k</text>
+<rect x="250" y="748" width="597.7" height="14" rx="2" fill="#c9b28a"/>
+<text x="853.7" y="759" fill="#374151">181.3k</text>
+<rect x="250" y="765" width="90.6" height="14" rx="2" fill="#d6a5a5"/>
+<text x="346.6" y="776" fill="#374151">27.5k</text>
+</svg>

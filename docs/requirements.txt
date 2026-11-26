@@ -1,0 +1,4 @@
+# Documentation build dependencies (used by .readthedocs.yaml and the Pages workflow).
+sphinx==9.2.0
+sphinx-rtd-theme==3.1.0
+myst-parser==5.2.0

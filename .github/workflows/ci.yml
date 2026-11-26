@@ -1,0 +1,118 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  RUSTDOCFLAGS: "-D warnings"
+
+jobs:
+  # Linux: the tested recipe (scripts/linux/Dockerfile + run-gate.sh) with PostgreSQL 18, Redis, rclone and mailpit. Verified locally in
+  # Docker (Sessions 21-22), never run on GitHub-hosted runners. Takes long on a cold cache.
+  linux-gate:
+    name: gates (linux container)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: JOBS=2 bash scripts/linux/run-gate.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-gate-logs
+          path: target/gate-logs-linux
+
+  gates:
+    name: gates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]  # Linux runs in the container job above, which has the services
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain (1.99.1, with rustfmt and clippy) comes from rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --all-features --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # The crates below start real PostgreSQL 18, Redis, rclone or mailpit processes in their tests and FAIL (not skip) when those
+      # are missing; they run, with all services, in the Linux container job above. Everything else runs here. This is the first
+      # time the workspace runs on Windows: a red Windows job on the first run is information, not necessarily a CI mistake.
+      - name: Tests (crates that need no external service)
+        shell: bash
+        run: >
+          cargo test --workspace --all-features --locked
+          --exclude steelwake-postgres --exclude steelwake-redis --exclude steelwake-queue
+          --exclude steelwake-storage --exclude steelwake-email --exclude steelwake-telemetry --exclude example-postgres
+      - name: Doc tests (crates that need no external service)
+        shell: bash
+        run: >
+          cargo test --doc --workspace --all-features --locked
+          --exclude steelwake-postgres --exclude steelwake-redis --exclude steelwake-queue
+          --exclude steelwake-storage --exclude steelwake-email --exclude steelwake-telemetry --exclude example-postgres
+      - run: cargo test -p steelwake --no-default-features --locked
+      - run: cargo doc --workspace --all-features --no-deps --locked
+      - run: cargo build --workspace --release --locked
+
+  feature-matrix:
+    name: per-crate feature matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p steelwake-core --locked
+      - run: cargo check -p steelwake-core --no-default-features --locked
+      - run: cargo check -p steelwake --no-default-features --locked
+      - run: cargo check -p steelwake-testing --no-default-features --locked
+
+  msrv:
+    name: msrv (1.85, library crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
+      # Dev-only tools (trybuild) may need a newer compiler; MSRV covers the shipped libraries.
+      - run: cargo check -p steelwake-core -p steelwake -p steelwake-testing --lib --locked
+
+  supply-chain:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  sdk:
+    name: openapi + typescript sdk (independent validators)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Fails on drift: regenerates, validates with openapi-spec-validator, tsc --strict, live round trip.
+      - run: ./scripts/verify-sdk.sh

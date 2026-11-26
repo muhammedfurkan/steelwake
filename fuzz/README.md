@@ -1,0 +1,15 @@
+# Fuzz targets (libFuzzer, nightly only)
+
+Separate crate with its own `[workspace]`, so it never affects the stable workspace gate.
+
+```bash
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz
+cd fuzz
+cargo +nightly fuzz run http_request -- -max_total_time=120   # HTTP/1 request pipeline
+cargo +nightly fuzz run jwt_verify   -- -max_total_time=120   # JWT verification
+cargo +nightly fuzz run storage_key  -- -max_total_time=120   # storage key validation
+```
+
+`corpus/` holds a small set of seed inputs per target (libFuzzer grows it while fuzzing; do not commit the grown corpus). Short smoke runs (one to two minutes per target) found no crash; that is **not** a fuzzing campaign.
+Crashing inputs would appear under `fuzz/artifacts/`; none has been found so far.

@@ -1,0 +1,42 @@
+# path<TAB>expected status. "*" = any status below 500. Seed corpus for routing/decoding adversarial cases.
+/	200
+//	404
+/files/	404
+/files	404
+/users/../admin	404
+/users/%2e%2e/admin	404
+/files/a/../b	200
+/files/%2e%2e/%2e%2e/etc/passwd	200
+/files/..%2f..%2fetc/passwd	400
+/files/..%5c..%5cwindows	400
+/files/%00	400
+/files/a%00b	400
+/files/%0d%0aSet-Cookie:x	400
+/files/%c0%af	400
+/files/%e0%80%af	400
+/files/%ff%fe	400
+/files/%	400
+/files/%%	400
+/files/%5	400
+/files/%G0	400
+/files/%2525	200
+/files/%252f	200
+/users/%	400
+/users/1%2f2	400
+/users/1%5c2	400
+/users/%31	200
+/users/%2e	400
+/%2e/users	404
+/users;param	404
+/users/1;param	400
+/users/1?x=%	200
+/users/1?x=%zz&y	200
+/files/caf%C3%A9	200
+/files/‮evil	*
+/files/a b	*
+/users/18446744073709551616	400
+/users/-1	400
+/users/+1	200
+/users/0x10	400
+/users/ 1	*
+/trailing//	404

@@ -1,0 +1,10 @@
+[package]
+name = "actix-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+actix-web = { version = "4", default-features = false, features = ["macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

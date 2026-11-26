@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes are recorded here. Steelwake has **no released version**; everything is `Unreleased` and `0.0.0`.
+The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
+`docs/verification-status.md`.
+
+## Unreleased
+
+### Added
+* **Core:** routing, typed extractors, modules, providers and scopes, hooks, Tower layers, configuration, RFC 9457 errors with stable
+  codes (`docs/errors.md`), limits and load shedding, TLS and HTTP/2, graceful shutdown, `steelwake-testing`.
+* **Schemas and tooling:** `Schema` and `Validate` derives, OpenAPI 3.1 generation, TypeScript SDK generation, compatibility checks.
+* **CLI and agents:** the `steelwake` command, a deterministic agent manifest, an MCP stdio server (read-only by default).
+* **Adapters:** PostgreSQL, Redis, authentication (JWT, RBAC, passwords, CORS, CSRF, trusted proxies), realtime (WebSocket, SSE),
+  telemetry, durable queue and scheduler, S3-compatible storage, SMTP email, OpenID Connect relying party.
+* **Security:** threat model, raw-socket framing tests, property-based fuzz smoke tests, libFuzzer targets for the HTTP pipeline,
+  JWT verification and storage keys (`fuzz/`, nightly only).
+* **Documentation:** user guide, migration guides (Axum, Fastify, Fiber), architecture, feature matrix, verification status,
+  decision records, a developer documentation site (Sphinx with the Read the Docs theme, English and Turkish, plus rustdoc, published with GitHub Pages).
+* **Benchmarks:** a reproducible harness comparing Steelwake with Hyper, Axum, Actix Web, Fiber and Fastify, with raw results and charts.
+* **Verification tooling:** a Linux gate in Docker (`scripts/linux/`) and opt-in suites against real services: S3 conformance
+  (RustFS, SeaweedFS, Garage), OpenID Connect against Dex, and an SMTP check against a real provider (`scripts/external-*.sh`).
+
+### Fixed
+* MCP sandbox (`--allow-exec`): the process-group kill used `kill -KILL -<pgid>`, which procps-ng `kill` on Linux mis-parses for
+  four-digit group ids and then signals every process of the user. It is now `kill -s KILL -- -<pgid>`, with a regression test.
+
+### Changed
+* Renamed twice before any release: Veyra to Gunwale (ADR 0023), then Gunwale to Steelwake (ADR 0026): crates `steelwake-*`,
+  binary `steelwake`, variables `STEELWAKE_*`, error-code prefixes `SWK*-`.
+* Licensed under MIT (ADR 0024).
+* Per-request hot path: shutdown signals are per connection and in-flight admission is an atomic counter
+  (ADR 0022). On the macOS benchmark machine this moved Steelwake from 0.77–0.87× to 0.95–1.00× of raw
+  Hyper and Axum (`benchmarks/results/`). On a CPU-pinned Linux VM it is at 0.69–0.87× of raw Hyper, so the 5 % overhead goal is not
+  met there (see `benchmarks/results/2026-11-26-linux-epyc/`); not a promise.
+* `steelwake-auth` no longer packages its test key pairs.
+
+### Known issues and limitations
+* Not published. The name has no trademark clearance; a desk review (ADR 0025) found same-name businesses and a RubyGems package, and the maintainer decision is open.
+* The SQLite adapter is excluded from the workspace because of RUSTSEC-2026-0459 (ADR 0020).
+* MySQL, SeaORM, GraphQL and gRPC adapters are not provided; there are no external AI adapters.
+* Storage was verified against `rclone serve s3`, RustFS, SeaweedFS and Garage (not Amazon S3, R2 or MinIO); email against `mailpit` and one real SMTP
+  provider (one message accepted over STARTTLS; inbox delivery not confirmed by the test); OpenID Connect against a protocol double and Dex's mock connector (no production provider).
+* Verified on macOS arm64 and Linux aarch64. Windows and x86_64 have not been run; the CI workflows have not run on GitHub.
+* No rate limiting, no token revocation, only short libFuzzer smoke runs, no independent security review.
+* MSRV 1.85 is checked for the libraries (the CLI is excluded).

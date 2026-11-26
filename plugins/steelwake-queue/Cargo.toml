@@ -1,0 +1,32 @@
+[package]
+name = "steelwake-queue"
+description = "Durable jobs and a cron scheduler for Steelwake on PostgreSQL: at-least-once delivery, idempotency keys, leases with fencing, jittered retries, dead letters, graceful drain and explicit-timezone cron."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[dependencies]
+steelwake-core.workspace = true
+steelwake-postgres = { path = "../steelwake-postgres" }
+futures-util.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "postgres", "runtime-tokio"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+steelwake-testing.workspace = true
+steelwake-postgres = { path = "../steelwake-postgres", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,30 @@
+[package]
+name = "example-modular"
+description = "Modules, scoped providers, exports, hooks and a plugin: a users module and a token-guarded admin module."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "example_modular"
+path = "src/lib.rs"
+
+[[bin]]
+name = "example-modular"
+path = "src/main.rs"
+
+[dependencies]
+steelwake = { workspace = true, features = ["server"] }
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+jsonschema.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+steelwake-testing = { workspace = true, features = ["server"] }
+
+[lints]
+workspace = true

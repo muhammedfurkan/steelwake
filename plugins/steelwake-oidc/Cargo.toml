@@ -1,0 +1,45 @@
+[package]
+name = "steelwake-oidc"
+description = "OpenID Connect relying party for Steelwake: authorization-code flow with enforced state, PKCE (S256), nonce and a cookie binding, strict ID-token validation against the issuer's JWKS, bounded and same-origin provider traffic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[dependencies]
+steelwake-core.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+http.workspace = true
+jsonwebtoken.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
+tracing.workspace = true
+url = "2"
+
+[features]
+# Test hooks (`Oidc::age_pending`); never enable in an application.
+testing = []
+
+[dev-dependencies]
+proptest.workspace = true
+steelwake-oidc = { path = ".", features = ["testing"] }
+steelwake-testing.workspace = true
+ring = "0.17"
+serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
+url = "2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

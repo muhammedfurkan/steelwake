@@ -1,0 +1,20 @@
+error[E0277]: `fn(steelwake_core::Body<A>, steelwake_core::Path<u64>) -> impl Future<Output = ()> {handler}` is not a valid Steelwake handler
+  --> tests/compile/fail/body_before_parts.rs:12:31
+   |
+12 |     let _ = app.post("/{id}", handler);
+   |                 ----          ^^^^^^^ invalid handler
+   |                 |
+   |                 required by a bound introduced by this call
+   |
+   = help: the trait `Handler<_>` is not implemented for fn item `fn(steelwake_core::Body<A>, steelwake_core::Path<u64>) -> impl Future<Output = ()> {handler}`
+   = note: a handler is an `async fn` with 0 to 8 arguments whose future is `Send` and whose output implements `IntoResponse`
+   = note: every argument except the last must be parts-only (`Path`, `Query`, `Headers`, `Service`, ...); the last may also consume the body (`Body<T>` or `Context`)
+   = note: two body consumers, or a body consumer that is not last, are rejected at compile time
+note: required by a bound in `steelwake_core::App::post`
+  --> src/app.rs
+   |
+   |     pub fn post<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
+   |            ---- required by a bound in this associated function
+   |     where
+   |         H: Handler<T>,
+   |            ^^^^^^^^^^ required by this bound in `App::post`

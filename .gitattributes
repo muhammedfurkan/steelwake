@@ -1,0 +1,4 @@
+# Generated files are compared byte for byte in tests, so checkouts must use LF on every platform.
+* text=auto eol=lf
+*.png binary
+*.svg text eol=lf

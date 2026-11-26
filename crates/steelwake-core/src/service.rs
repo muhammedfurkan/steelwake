@@ -1,0 +1,544 @@
+//! The frozen request pipeline, exposed as a Tower [`Service`].
+//!
+//! Both the real HTTP server and the in-process test client call this exact service, so
+//! behaviour is identical on both paths.
+//!
+//! Order: request ID → in-flight admission → route resolution (404/405/OPTIONS/HEAD) → declared
+//! size check → per-route Tower layers → `on_request` hooks → extraction (with `pre_parsing` and
+//! `pre_handler` hooks) → handler → error rendering → `on_send` hooks → request-ID header, HEAD
+//! body suppression and response observation. The whole routed part runs under the handler
+//! deadline and a panic guard.
+
+use std::convert::Infallible;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context as TaskContext, Poll};
+use std::time::Instant;
+
+use bytes::Bytes;
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use http::header::{ALLOW, CONTENT_LENGTH};
+use http::request::Parts;
+use http::{HeaderName, HeaderValue, Method, StatusCode};
+use http_body::Body;
+use tower::ServiceExt;
+use tower::util::BoxCloneSyncService;
+use tower_service::Service;
+use tracing::Instrument;
+
+use crate::body::HttpBody;
+use crate::codes;
+use crate::config::ServerConfig;
+use crate::context::{Context, RequestHead};
+use crate::error::{AppError, BoxError};
+use crate::hooks::{Observed, StageHooks, run_forward, run_send};
+use crate::request_id::{self, RequestIdGenerator};
+use crate::response::{IntoResponse, Response};
+use crate::router::{Resolution, Route, RouteCore, Router};
+
+/// Admission control for in-flight requests: a counter, not a semaphore. `tokio::sync::Semaphore` takes a lock on its
+/// waiter list every time a permit is returned, which on a busy server is one lock shared by every request.
+struct InFlight {
+    active: AtomicUsize,
+    limit: usize,
+}
+
+/// Holds one admission slot until dropped.
+struct InFlightGuard<'a>(&'a AtomicUsize);
+
+impl InFlight {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            limit,
+        }
+    }
+
+    fn try_enter(&self) -> Option<InFlightGuard<'_>> {
+        let mut seen = self.active.load(Ordering::Relaxed);
+        loop {
+            if seen >= self.limit {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                seen,
+                seen + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(InFlightGuard(&self.active)),
+                Err(now) => seen = now,
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) struct Inner {
+    pub(crate) router: Router,
+    pub(crate) config: Arc<ServerConfig>,
+    pub(crate) root_hooks: Arc<StageHooks>,
+    in_flight: InFlight,
+    ids: RequestIdGenerator,
+}
+
+/// The service outer layers wrap: the whole application pipeline (request ID, routing including
+/// 404/405/`OPTIONS`, hooks, handler, error rendering). It never fails: errors are responses.
+pub type OuterService =
+    BoxCloneSyncService<http::Request<HttpBody>, http::Response<HttpBody>, Infallible>;
+
+/// Builds one outer layer around the service below it.
+pub(crate) type OuterLayerFn = Arc<dyn Fn(OuterService) -> OuterService + Send + Sync>;
+
+/// The built application as a cheaply clonable Tower service.
+#[derive(Clone)]
+pub struct AppService {
+    pub(crate) inner: Arc<Inner>,
+    /// The outer layers (see [`crate::App::outer_layer`]) around the core pipeline, if any.
+    outer: Option<OuterService>,
+}
+
+impl std::fmt::Debug for AppService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppService").finish_non_exhaustive()
+    }
+}
+
+/// Per-request routing facts handed to the innermost service through request extensions.
+#[derive(Clone)]
+struct RouteInput {
+    params: Vec<(String, String)>,
+    request_id: Arc<str>,
+}
+
+/// Renders a pending error into a problem+json response; a no-op for ordinary responses.
+fn render(mut response: Response, request_id: &str, config: &ServerConfig) -> Response {
+    if let Some(error) = response.take_error() {
+        if error.status().is_server_error() {
+            tracing::error!(
+                request_id = %request_id,
+                code = error.code(),
+                status = error.status().as_u16(),
+                cause = error.cause_chain().as_deref().unwrap_or("-"),
+                "request failed"
+            );
+        } else {
+            tracing::debug!(
+                request_id = %request_id,
+                code = error.code(),
+                status = error.status().as_u16(),
+                "request rejected"
+            );
+        }
+        let (headers, body) = error.render(request_id, config.expose_error_causes);
+        let inner = response.parts_mut();
+        *inner.status_mut() = error.status();
+        inner.headers_mut().clear();
+        inner.headers_mut().extend(headers);
+        *inner.body_mut() = HttpBody::from_bytes(body);
+    }
+    response
+}
+
+/// Error rendering followed by the scope's `on_send` hooks.
+async fn finish(
+    hooks: &StageHooks,
+    response: Response,
+    request_id: &str,
+    config: &ServerConfig,
+) -> Response {
+    let response = render(response, request_id, config);
+    run_send(&hooks.on_send, response, |r| render(r, request_id, config)).await
+}
+
+/// The routed pipeline: hooks, extraction, handler, rendering, `on_send`.
+async fn pipeline(
+    core: &RouteCore,
+    config: &Arc<ServerConfig>,
+    parts: Parts,
+    params: Vec<(String, String)>,
+    request_id: &Arc<str>,
+    body: HttpBody,
+) -> Response {
+    let head = RequestHead {
+        parts,
+        params,
+        scope: Arc::clone(&core.scope),
+        config: Arc::clone(config),
+        request_id: Arc::clone(request_id),
+    };
+    let response = match run_forward(&core.hooks.on_request, head).await {
+        Err(response) => *response,
+        Ok(head) => {
+            core.handler
+                .call(
+                    Context::from_parts(head, Some(body)),
+                    Arc::clone(&core.hooks),
+                )
+                .await
+        }
+    };
+    finish(&core.hooks, response, request_id, config).await
+}
+
+/// The innermost Tower service for a route; Tower layers wrap this.
+#[derive(Clone)]
+pub(crate) struct PipelineService {
+    pub(crate) core: Arc<RouteCore>,
+    pub(crate) config: Arc<ServerConfig>,
+}
+
+impl Service<http::Request<HttpBody>> for PipelineService {
+    type Response = http::Response<HttpBody>;
+    type Error = BoxError;
+    type Future = BoxFuture<'static, Result<Self::Response, BoxError>>;
+
+    fn poll_ready(&mut self, _cx: &mut TaskContext<'_>) -> Poll<Result<(), BoxError>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<HttpBody>) -> Self::Future {
+        let core = Arc::clone(&self.core);
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let (mut parts, body) = request.into_parts();
+            let Some(input) = parts.extensions.remove::<RouteInput>() else {
+                return Err(BoxError::from(
+                    "route input missing from request extensions",
+                ));
+            };
+            let response =
+                pipeline(&core, &config, parts, input.params, &input.request_id, body).await;
+            Ok(response.into_http())
+        })
+    }
+}
+
+/// Maps an error returned by a Tower layer into a sanitised application error.
+fn layer_error(error: BoxError) -> AppError {
+    let error = match error.downcast::<AppError>() {
+        Ok(app) => return *app,
+        Err(other) => other,
+    };
+    if error.is::<tower::timeout::error::Elapsed>() {
+        return AppError::deadline_exceeded();
+    }
+    if error.is::<tower::load_shed::error::Overloaded>() {
+        return AppError::overloaded();
+    }
+    AppError::internal(error)
+}
+
+impl AppService {
+    pub(crate) fn new(router: Router, config: ServerConfig, root_hooks: StageHooks) -> Self {
+        let in_flight = InFlight::new(config.max_in_flight);
+        Self {
+            inner: Arc::new(Inner {
+                router,
+                config: Arc::new(config),
+                root_hooks: Arc::new(root_hooks),
+                in_flight,
+                ids: RequestIdGenerator::new(),
+            }),
+            outer: None,
+        }
+    }
+
+    /// Wraps the whole pipeline in `layers` (the first is outermost).
+    pub(crate) fn with_outer(self, layers: &[OuterLayerFn]) -> Self {
+        if layers.is_empty() {
+            return self;
+        }
+        let core = Self {
+            inner: Arc::clone(&self.inner),
+            outer: None,
+        };
+        let mut service: OuterService = BoxCloneSyncService::new(core);
+        for layer in layers.iter().rev() {
+            service = layer(service);
+        }
+        Self {
+            inner: self.inner,
+            outer: Some(service),
+        }
+    }
+
+    /// The effective server configuration.
+    pub fn config(&self) -> &ServerConfig {
+        &self.inner.config
+    }
+
+    /// Every registered `(method, full path pattern)` pair.
+    pub fn routes(&self) -> Vec<(Method, String)> {
+        self.inner
+            .router
+            .routes()
+            .map(|(m, p)| (m.clone(), p.to_owned()))
+            .collect()
+    }
+
+    async fn handle(&self, parts: Parts, body: HttpBody) -> http::Response<HttpBody> {
+        let started = Instant::now();
+        let request_id: Arc<str> =
+            request_id::from_headers(&parts.headers).unwrap_or_else(|| self.inner.ids.next());
+        let is_head = parts.method == Method::HEAD;
+        let method = parts.method.clone();
+        let mut observed = Observed::start(
+            Arc::clone(&self.inner.root_hooks.on_response),
+            &request_id,
+            &method,
+            started,
+        );
+
+        // One span per request. Its fields are the request ID, the method, the route *template* (never the raw
+        // URL: paths and queries can carry identifiers and secrets) and the final status, so every event a
+        // handler logs inside it is correlated with the `x-request-id` response header.
+        let span = tracing::info_span!(
+            "http.request",
+            request_id = %request_id,
+            method = %method,
+            route = tracing::field::Empty,
+            status = tracing::field::Empty,
+        );
+        let response = self
+            .dispatch(parts, body, &request_id, &mut observed)
+            .instrument(span.clone())
+            .await;
+
+        let mut http_response = response.into_http();
+        if let Ok(value) = HeaderValue::from_str(&request_id) {
+            http_response
+                .headers_mut()
+                .insert(HeaderName::from_static(request_id::HEADER), value);
+        }
+        if is_head {
+            // Keep the length the GET representation would have, drop the body.
+            if !http_response.headers().contains_key(CONTENT_LENGTH) {
+                if let Some(exact) = http_response.body().size_hint().exact() {
+                    http_response
+                        .headers_mut()
+                        .insert(CONTENT_LENGTH, HeaderValue::from(exact));
+                }
+            }
+            *http_response.body_mut() = HttpBody::empty();
+        }
+        let status = http_response.status();
+        let body = std::mem::take(http_response.body_mut());
+        *http_response.body_mut() = observed.observe(status, body);
+
+        span.record("status", status.as_u16());
+        span.in_scope(|| {
+            tracing::debug!(
+                elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "request complete"
+            );
+        });
+        http_response
+    }
+
+    /// A response produced before any route ran (404, 405, OPTIONS, overload, bad path).
+    async fn unrouted(&self, response: Response, request_id: &str) -> Response {
+        finish(
+            &self.inner.root_hooks,
+            response,
+            request_id,
+            &self.inner.config,
+        )
+        .await
+    }
+
+    async fn dispatch(
+        &self,
+        parts: Parts,
+        body: HttpBody,
+        request_id: &Arc<str>,
+        observed: &mut Observed,
+    ) -> Response {
+        let config = &self.inner.config;
+        let Some(_permit) = self.inner.in_flight.try_enter() else {
+            return self
+                .unrouted(AppError::overloaded().into_response(), request_id)
+                .await;
+        };
+        if !parts.uri.path().starts_with('/') {
+            let response = AppError::bad_request("Unsupported request target.").into_response();
+            return self.unrouted(response, request_id).await;
+        }
+
+        let (route, params): (Arc<Route>, _) =
+            match self.inner.router.resolve(&parts.method, parts.uri.path()) {
+                Resolution::Handler {
+                    route,
+                    params,
+                    pattern,
+                } => {
+                    tracing::Span::current().record("route", pattern);
+                    observed.set_route(pattern);
+                    observed.retarget(Arc::clone(&route.core.hooks.on_response));
+                    (Arc::clone(route), params)
+                }
+                Resolution::Options { allow } => {
+                    let response =
+                        Response::empty(StatusCode::NO_CONTENT).with_header(ALLOW, allow.clone());
+                    return self.unrouted(response, request_id).await;
+                }
+                Resolution::MethodNotAllowed { allow } => {
+                    let response = AppError::from_code(
+                        &codes::METHOD_NOT_ALLOWED,
+                        "The method is not allowed for this path.",
+                    )
+                    .with_header(ALLOW, allow.clone())
+                    .into_response();
+                    return self.unrouted(response, request_id).await;
+                }
+                Resolution::NotFound => {
+                    let response =
+                        AppError::not_found("No route matches this path.").into_response();
+                    return self.unrouted(response, request_id).await;
+                }
+                Resolution::BadPath(err) => {
+                    return self.unrouted(err.into_response(), request_id).await;
+                }
+            };
+
+        let max_body = config.max_body_bytes;
+        let declared = parts
+            .headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        if declared.is_some_and(|len| len > max_body as u64) {
+            let response = AppError::payload_too_large(max_body).into_response();
+            return finish(&route.core.hooks, response, request_id, config).await;
+        }
+
+        let work = {
+            let route = Arc::clone(&route);
+            let config = Arc::clone(config);
+            let request_id = Arc::clone(request_id);
+            async move {
+                match &route.layered {
+                    None => pipeline(&route.core, &config, parts, params, &request_id, body).await,
+                    Some(layers) => {
+                        let mut request = http::Request::from_parts(parts, body);
+                        request.extensions_mut().insert(RouteInput {
+                            params,
+                            request_id: request_id.clone(),
+                        });
+                        match layers.clone().oneshot(request).await {
+                            Ok(response) => Response::from_http(response),
+                            Err(error) => {
+                                let response = layer_error(error).into_response();
+                                finish(&route.core.hooks, response, &request_id, &config).await
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let hooks = Arc::clone(&route.core.hooks);
+        let catch_panics = config.catch_panics;
+        let guarded = async move {
+            if catch_panics {
+                AssertUnwindSafe(work).catch_unwind().await.map_err(|_| ())
+            } else {
+                Ok(work.await)
+            }
+        };
+        match tokio::time::timeout(config.handler_deadline, guarded).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(())) => {
+                tracing::error!("handler panicked; returning a sanitised 500");
+                let response = AppError::internal("handler panicked").into_response();
+                finish(&hooks, response, request_id, config).await
+            }
+            Err(_elapsed) => {
+                let response = AppError::deadline_exceeded().into_response();
+                finish(&hooks, response, request_id, config).await
+            }
+        }
+    }
+}
+
+impl<B> Service<http::Request<B>> for AppService
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<BoxError>,
+{
+    type Response = http::Response<HttpBody>;
+    type Error = Infallible;
+    type Future = BoxFuture<'static, Result<Self::Response, Infallible>>;
+
+    /// Always ready: overload is shed per request with `503` rather than by
+    /// holding the caller, so a ready service never blocks a connection.
+    fn poll_ready(&mut self, _cx: &mut TaskContext<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+        let service = self.clone();
+        Box::pin(async move {
+            let (parts, body) = request.into_parts();
+            // The body limit lives here, not in the server, so every caller gets it.
+            let body = HttpBody::new_limited(body, service.inner.config.max_body_bytes);
+            match service.outer {
+                None => Ok(service.handle(parts, body).await),
+                Some(outer) => match outer.oneshot(http::Request::from_parts(parts, body)).await {
+                    Ok(response) => Ok(response),
+                    Err(never) => match never {},
+                },
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_admits_up_to_the_limit_and_frees_slots_on_drop() {
+        let gate = InFlight::new(2);
+        let first = gate.try_enter().expect("first slot");
+        let second = gate.try_enter().expect("second slot");
+        assert!(gate.try_enter().is_none(), "the third request is shed");
+        drop(first);
+        let third = gate.try_enter().expect("a freed slot is reusable");
+        assert!(gate.try_enter().is_none());
+        drop((second, third));
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn in_flight_never_exceeds_the_limit_under_contention() {
+        let gate = Arc::new(InFlight::new(3));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, peak) = (Arc::clone(&gate), Arc::clone(&peak));
+                std::thread::spawn(move || {
+                    for _ in 0..20_000 {
+                        if let Some(guard) = gate.try_enter() {
+                            let now = gate.active.load(Ordering::SeqCst);
+                            peak.fetch_max(now, Ordering::SeqCst);
+                            drop(guard);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("worker thread");
+        }
+        assert!(peak.load(Ordering::SeqCst) <= 3, "limit exceeded");
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0, "slot leaked");
+    }
+}
