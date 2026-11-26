@@ -61,3 +61,9 @@ python3 chart.py results/<name>          # throughput.svg, standard library only
   Steelwake is at 0.80–0.97× of raw Hyper in the standard run and 0.70–0.92× in the server-bound run (0.82–1.05× in thread-per-core mode),
   behind raw Hyper and Actix and level with or ahead of Axum on most routes; **the goal was not met**. Other applications and the host's
   other tenants were running; `background-load.log` samples them.
+* `results/2026-11-27-linux-epyc-3`: the same Linux VM after the second request-path round (`docs/adr/0028-error-path-and-connection-state.md`),
+  same six servers, same commands and protocol as `linux-epyc-2` (`standard/` and `server-bound/`, 5 runs of 8 s, 2 s warm-up).
+  Steelwake is at 0.91–0.99× of raw Hyper (standard run, default runtime) and 0.79–0.95× (server-bound run); in thread-per-core mode 0.93–1.01× and
+  0.92–1.11×, ahead of Axum on every route of the server-bound run; still behind a thread-per-core Hyper and Actix, so **the goal was not met**. Other tenants were running;
+  `background-load.log` samples them. Every benchmark application also has an optional `mimalloc` Cargo feature
+  (`cargo build --release --features mimalloc`) used to check that a different allocator does not help (ADR 0028).

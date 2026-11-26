@@ -49,3 +49,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 * Verified on macOS arm64 and Linux aarch64. CI (GitHub Actions) ran green on Linux (container gate with PostgreSQL, Redis, rclone, mailpit), macOS and Windows on x86_64 for the commit that added ADR 0027; the Windows job needed a fix to the MCP sandbox environment first. Windows has only been exercised through that CI job (the crates that need no external service).
 * No rate limiting, no token revocation, only short libFuzzer smoke runs, no independent security review.
 * MSRV 1.85 is checked for the libraries (the CLI is excluded).
+* Request path, second round (ADR 0028): errors are rendered in one pass (headers moved, body written into a reused buffer), the peer
+  address and shutdown signals are put into a request's extensions on first access instead of on every request, and the boxed handler
+  future is smaller. Thread-per-core user CPU per request fell by 6–25 % depending on the route; on the CPU-pinned Linux VM Steelwake in
+  thread-per-core mode is ahead of Axum on every route of the server-bound run and level with or ahead of the multi-threaded raw Hyper on four of six routes, but
+  **still behind a thread-per-core Hyper and Actix** (`benchmarks/results/2026-11-27-linux-epyc-3/`); not a promise. A different allocator
+  (`mimalloc`) and fat LTO were measured and do not help.
+* Quality: workspace lints for documentation and readability (`missing_errors_doc`, `missing_panics_doc`, `doc_markdown`, `too_many_lines`,
+  `cognitive_complexity`, rustdoc lints) fail the gate and CI; long functions were split; `.githooks/` and `scripts/install-hooks.sh`
+  provide a pre-commit (format, clippy, documentation checks) and pre-push (quick gate) hook.

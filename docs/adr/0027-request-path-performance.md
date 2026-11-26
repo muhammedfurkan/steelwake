@@ -85,5 +85,5 @@ already serialised in one pass (`AppError::render`), so the cost is not the seri
   (`THREAD_PER_CORE=<workers>`), so that the runtime layout and Steelwake's own cost can be told apart.
 * The two request paths must keep the same behaviour. A change to the general pipeline needs the same change (or a reason it does
   not apply) in `fast.rs`; the parity tests are the guard.
-* Further ideas, not done: a single allocation for the request ID and its header value, a smaller `CallFuture`, avoiding the
-  extensions map for the peer address and signals, not boxing the handler future, `io_uring` (large, and a new platform surface).
+* Further ideas listed here were taken up in [ADR 0028](0028-error-path-and-connection-state.md): the extensions map and the handler
+  future were improved, a single allocation for the request ID did not help; `io_uring` (large, and a new platform surface) is still open.

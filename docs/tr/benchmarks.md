@@ -90,3 +90,42 @@ geçme hedefi karşılanmadı**: sunucuya bağlı düzenekte Steelwake varsayıl
 CPU'sudur (yaklaşık 3.6–4.1 µs'ye karşı yaklaşık 2.1 µs; Actix yaklaşık 2.7 µs) ve birçok küçük kalemden oluşur. `422` route'u varsayılan çalışma
 zamanında en zayıf olandır (0.80× ve 0.70×) ve daha ayrıntılı ayrıştırılmadı. Çekirdek zamanı (istek başına yaklaşık 9–12 µs) her sunucuda aynıdır ve
 baskındır; yukarıdaki farklar toplamın birkaç yüzdesidir. Veri ve ortam: `benchmarks/results/2026-11-26-linux-epyc-2/` (`standard/`, `server-bound/`).
+
+### İkinci turdan sonra (ADR 0028)
+
+Aynı sanal makine, aynı protokol; [ADR 0028](../adr/0028-error-path-and-connection-state.html) sonrası: tek geçişte hata üretimi, ilk erişimde kurulan bağlantı durumu ve daha küçük handler
+future'ı. 8 sn'lik 5 çalıştırmanın medyanı; değerler varsayılan çok iş parçacıklı çalışma zamanındaki ham Hyper'e oranıdır. thread-per-core satırları
+worker başına tek iş parçacıklı bir çalışma zamanı kullanır.
+
+![Linux'ta route ve framework'e göre saniyedeki istek sayısı, ADR 0028 sonrası](../assets/benchmarks-throughput-linux3.svg)
+
+*Standart düzenek* (sabitlenmiş 4 vCPU üzerinde 4 sunucu worker'ı, 64 bağlantı). Sınır yük üreticidir (yaklaşık 190k istek/sn); bu yüzden birkaç yüzdelik
+farklar gürültüdür:
+
+| Sunucu | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 0.97× | 0.95× | 1.00× | 0.99× | 0.96× | 0.98× |
+| Axum 0.8 | 0.97× | 0.95× | 0.94× | 0.96× | 0.95× | 0.98× |
+| Actix Web 4.20 | 0.99× | 0.98× | 0.99× | 1.01× | 1.01× | 0.99× |
+| **Steelwake** | 0.99× | 0.94× | 0.97× | 0.97× | 0.91× | 0.96× |
+| **Steelwake, thread-per-core** | 0.98× | 0.99× | 0.97× | 1.01× | 0.98× | 0.93× |
+
+*Sunucuya bağlı düzenek* (sabitlenmiş 2 vCPU üzerinde 2 sunucu worker'ı, diğer 6 vCPU üzerinde 6 iş parçacıklı yük üretici, 96 bağlantı):
+
+| Sunucu | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.09× | 1.13× | 1.16× | 1.16× | 1.11× | 1.17× |
+| Axum 0.8 | 0.84× | 0.82× | 0.81× | 0.90× | 0.84× | 0.97× |
+| Actix Web 4.20 | 1.05× | 1.01× | 0.97× | 1.09× | 1.04× | 1.12× |
+| **Steelwake** | 0.94× | 0.86× | 0.83× | 0.93× | 0.79× | 0.95× |
+| **Steelwake, thread-per-core** | 1.01× | 0.98× | 1.02× | 1.11× | 0.92× | 1.07× |
+
+ADR 0027'ye göre sunucuya bağlı düzenekte Steelwake, varsayılan olarak ham Hyper'in 0.70–0.92 katından **0.79–0.95 katına**, thread-per-core modunda 0.82–1.05
+katından **0.92–1.11 katına** çıktı. thread-per-core modunda her route'ta Axum'un önünde (1.09–1.26×), çok iş parçacıklı ham Hyper ile altı route'un dördünde
+aynı düzeyde veya önde ve Actix'in 0.88–1.05 katında. **Ham Hyper'e göre en fazla %5 ek yük hedefi ve Hyper ile Actix'i geçme hedefi hâlâ karşılanmadı**:
+çıplak thread-per-core Hyper, çok iş parçacıklı olanın 1.09–1.17 katında; aynı düzende Steelwake onun 0.83–0.96 katında; varsayılan çalışma zamanı Hyper'in
+0.79–0.95 katında. En zayıf route `422` (0.79× ve 0.92×); bunun bir kısmı verimsizlik değil davranıştır: Steelwake istek kimliğini taşıyan bir RFC 9457 problem
+belgesi döndürür, diğer uygulamalar boş gövde. Çekirdek zamanı (istek başına yaklaşık 9–10 µs) her sunucuda aynıdır; kalan fark istek başına yaklaşık 4 000
+kullanıcı alanı komutudur (ADR 0028). Veri ve ortam: `benchmarks/results/2026-11-27-linux-epyc-3/` (`standard/`, `server-bound/`).
