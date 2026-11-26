@@ -9,25 +9,22 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
-use hyper::body::Incoming;
 use hyper::server::conn::http1;
-use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::service::TowerToHyperService;
-use tokio::net::TcpListener;
-#[cfg(feature = "tls")]
-use tokio::net::TcpStream;
+use hyper_util::rt::TokioIo;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tower::ServiceExt;
 
 use crate::app::{App, RunningApp};
 use crate::codes;
 use crate::config::ServerConfig;
-use crate::context::PeerAddr;
 use crate::error::{AppError, Result};
+use crate::fast::{ConnService, ConnShared};
+use crate::lazy_timer::LazyTimer;
 use crate::service::AppService;
 use crate::signals::Shutdown;
 use crate::stall::WriteStall;
@@ -79,6 +76,35 @@ impl App {
             trigger.shutdown();
         });
         running.serve(listener).await
+    }
+}
+
+impl App {
+    /// [`App::listen`], serving connections on `workers` dedicated threads instead of the ambient runtime's pool.
+    ///
+    /// See [`RunningApp::serve_thread_per_core`] for what that means and when it pays.
+    ///
+    /// # Errors
+    /// As [`App::listen`], and `SWK-E008` if a worker thread cannot be started.
+    pub async fn listen_thread_per_core(
+        self,
+        addr: impl Into<ListenAddr>,
+        workers: usize,
+    ) -> Result<()> {
+        let addr = addr.into().socket_addr();
+        let running = self.build().await?;
+        let listener = TcpListener::bind(addr).await.map_err(|err| {
+            AppError::from_code(&codes::BIND_FAILED, format!("Could not bind {addr}."))
+                .with_source(err)
+        })?;
+        tracing::info!(%addr, workers, "listening (thread per core)");
+
+        let trigger = running.clone();
+        tokio::spawn(async move {
+            wait_for_signal().await;
+            trigger.shutdown();
+        });
+        running.serve_thread_per_core(listener, workers).await
     }
 }
 
@@ -136,7 +162,29 @@ impl RunningApp {
     /// as shutdown is signalled. Connections upgraded to WebSocket are handed to
     /// tasks spawned through [`crate::Shutdown::spawn`], which the drain also waits for.
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
-        self.serve_inner(listener, None).await
+        self.serve_inner(listener, None, None).await
+    }
+
+    /// Like [`RunningApp::serve`], but every connection is served by one of `workers` dedicated threads, each running
+    /// its own single-threaded Tokio runtime ("thread per core"). One task accepts and deals connections out round
+    /// robin; after that a connection never leaves its thread, so there is no work stealing, no cross-core wake-up and
+    /// no shared run queue, and tasks a handler spawns run on the same thread. Handlers must not block it (the usual
+    /// rule, with less slack: a blocked worker stalls its share of the connections).
+    ///
+    /// This lowers the CPU a request costs (about a third less user-space time in this repository's benchmark) and
+    /// pays when the server is CPU-bound and the load is spread over many connections. A few very busy connections
+    /// are better off on the work-stealing pool that [`RunningApp::serve`] uses. Lifecycle hooks and providers keep
+    /// running on the caller's runtime; shutdown behaves exactly as for `serve`.
+    ///
+    /// # Errors
+    /// `SWK-E008` if a worker thread cannot be started, or `workers` is zero.
+    pub async fn serve_thread_per_core(self, listener: TcpListener, workers: usize) -> Result<()> {
+        let pool = Workers::start(workers)?;
+        let result = self
+            .serve_inner(listener, None, Some(Arc::clone(&pool)))
+            .await;
+        pool.stop();
+        result
     }
 
     /// Like [`RunningApp::serve`] but terminating TLS; HTTP/2 or HTTP/1.1 is chosen by ALPN.
@@ -149,11 +197,16 @@ impl RunningApp {
     #[cfg(feature = "tls")]
     pub async fn serve_tls(self, listener: TcpListener, tls: crate::tls::TlsConfig) -> Result<()> {
         let acceptor = tls.acceptor()?;
-        self.serve_inner(listener, Some((acceptor, tls.handshake_deadline())))
+        self.serve_inner(listener, Some((acceptor, tls.handshake_deadline())), None)
             .await
     }
 
-    async fn serve_inner(self, listener: TcpListener, tls: Option<TlsParts>) -> Result<()> {
+    async fn serve_inner(
+        self,
+        listener: TcpListener,
+        tls: Option<TlsParts>,
+        workers: Option<Arc<Workers>>,
+    ) -> Result<()> {
         let config = self.service.config().clone();
         let tracker = TaskTracker::new();
         let force_stop = CancellationToken::new();
@@ -196,12 +249,17 @@ impl RunningApp {
             #[cfg_attr(not(feature = "tls"), allow(clippy::clone_on_copy))]
             match tls.clone() {
                 None => {
-                    let io = TokioIo::new(WriteStall::new(stream, config.write_stall_timeout));
-                    tracker.spawn(serve_http1(io, conn));
+                    let stall = config.write_stall_timeout;
+                    launch(&tracker, workers.as_deref(), stream, move |stream| {
+                        let io = TokioIo::new(WriteStall::new(stream, stall));
+                        serve_http1(io, conn)
+                    });
                 }
                 #[cfg(feature = "tls")]
                 Some(parts) => {
-                    tracker.spawn(serve_tls_connection(stream, parts, conn));
+                    launch(&tracker, workers.as_deref(), stream, move |stream| {
+                        serve_tls_connection(stream, parts, conn)
+                    });
                 }
                 #[cfg(not(feature = "tls"))]
                 Some(never) => match never {},
@@ -225,6 +283,121 @@ impl RunningApp {
     }
 }
 
+/// Spawns the task serving `stream`: on the ambient runtime, or on one of the dedicated worker threads. A stream is
+/// registered with the reactor of the runtime that created it, so for a worker it is taken out of the acceptor's
+/// reactor here and registered with the worker's own inside the task.
+fn launch<F>(
+    tracker: &TaskTracker,
+    workers: Option<&Workers>,
+    stream: TcpStream,
+    serve: impl FnOnce(TcpStream) -> F + Send + 'static,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let Some(workers) = workers else {
+        tracker.spawn(serve(stream));
+        return;
+    };
+    let std_stream = match stream.into_std() {
+        Ok(stream) => stream,
+        Err(err) => {
+            tracing::debug!(error = %err, "could not hand a connection to a worker");
+            return;
+        }
+    };
+    workers.spawn(tracker.track_future(async move {
+        match TcpStream::from_std(std_stream) {
+            Ok(stream) => serve(stream).await,
+            Err(err) => {
+                tracing::debug!(error = %err, "could not register a connection with its worker")
+            }
+        }
+    }));
+}
+
+/// The dedicated threads of [`RunningApp::serve_thread_per_core`], one single-threaded runtime each.
+struct Workers {
+    handles: Vec<tokio::runtime::Handle>,
+    stops: Vec<Arc<tokio::sync::Notify>>,
+    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Workers {
+    fn start(count: usize) -> Result<Arc<Self>> {
+        let failed = |why: String| {
+            AppError::from_code(&codes::SERVE_FAILED, "Could not start the worker threads.")
+                .with_source(why)
+        };
+        if count == 0 {
+            return Err(failed("the number of workers must be at least 1".into()));
+        }
+        let mut handles = Vec::with_capacity(count);
+        let mut stops = Vec::with_capacity(count);
+        let mut threads = Vec::with_capacity(count);
+        for index in 0..count {
+            let stop = Arc::new(tokio::sync::Notify::new());
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let thread_stop = Arc::clone(&stop);
+            let thread = std::thread::Builder::new()
+                .name(format!("steelwake-worker-{index}"))
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build();
+                    match runtime {
+                        Ok(runtime) => {
+                            let _ = ready_tx.send(Ok(runtime.handle().clone()));
+                            runtime.block_on(thread_stop.notified());
+                        }
+                        Err(err) => {
+                            let _ = ready_tx.send(Err(err.to_string()));
+                        }
+                    }
+                })
+                .map_err(|err| failed(err.to_string()))?;
+            threads.push(thread);
+            stops.push(stop);
+            match ready_rx.recv() {
+                Ok(Ok(handle)) => handles.push(handle),
+                Ok(Err(why)) => return Err(failed(why)),
+                Err(_) => return Err(failed("a worker thread exited early".into())),
+            }
+        }
+        Ok(Arc::new(Self {
+            handles,
+            stops,
+            threads: std::sync::Mutex::new(threads),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }))
+    }
+
+    fn spawn<F>(&self, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let index =
+            self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % self.handles.len();
+        self.handles[index].spawn(future);
+    }
+
+    /// Ends the worker runtimes (their connections are gone by now) and joins the threads.
+    fn stop(&self) {
+        for stop in &self.stops {
+            stop.notify_one();
+        }
+        let threads = std::mem::take(
+            &mut *self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(feature = "tls")]
 type TlsParts = (tokio_rustls::TlsAcceptor, Duration);
 #[cfg(not(feature = "tls"))]
@@ -240,26 +413,56 @@ struct Conn {
 }
 
 impl Conn {
-    /// The app service plus the facts handlers may read from the request extensions: the TCP peer and the
-    /// shutdown signals.
-    fn hyper_service(
-        &self,
-    ) -> TowerToHyperService<
-        tower::util::MapRequest<
-            AppService,
-            impl FnMut(http::Request<Incoming>) -> http::Request<Incoming> + Clone + use<>,
-        >,
-    > {
-        let peer = self.peer;
-        let signals = self.signals.clone();
-        TowerToHyperService::new(self.service.clone().map_request(
-            move |mut request: http::Request<Incoming>| {
-                request.extensions_mut().insert(PeerAddr(peer));
-                request.extensions_mut().insert(signals.clone());
-                request
-            },
-        ))
+    /// The Hyper service of this connection (see [`crate::fast`]).
+    fn hyper_service(&self) -> ConnService {
+        ConnService(Arc::new(ConnShared {
+            app: self.service.clone(),
+            peer: self.peer,
+            signals: self.signals.clone(),
+        }))
     }
+}
+
+/// Lets a connection task poll its cancellation futures only when one of them has actually woken it.
+///
+/// `CancellationToken::cancelled()` checks the token under a lock each time it is polled, and a connection task is
+/// polled on every request. The cancellation futures are therefore polled with this gate's waker instead of the task's:
+/// waking the gate marks it and wakes the task, and the task polls them only when it finds the mark.
+struct CancelGate {
+    woken: std::sync::atomic::AtomicBool,
+    task: futures_util::task::AtomicWaker,
+}
+
+impl CancelGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            // The first poll registers the futures with the gate's waker.
+            woken: std::sync::atomic::AtomicBool::new(true),
+            task: futures_util::task::AtomicWaker::new(),
+        })
+    }
+
+    fn take_woken(&self) -> bool {
+        self.woken.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+impl std::task::Wake for CancelGate {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.store(true, std::sync::atomic::Ordering::Release);
+        self.task.wake();
+    }
+}
+
+/// How the first stage of [`drive`] ended.
+enum Stage {
+    Finished(std::result::Result<(), hyper::Error>),
+    Forced,
+    Graceful,
 }
 
 /// Drives one hyper connection until it ends, shutdown is signalled (graceful, then forced) or the
@@ -273,10 +476,33 @@ where
     let force = signals.force();
     let graceful_signal = signals.graceful();
     tokio::pin!(connection);
-    let result = tokio::select! {
-        result = connection.as_mut() => result,
-        () = force.cancelled() => return,
-        () = graceful_signal.cancelled() => {
+
+    let gate = CancelGate::new();
+    let gate_waker = std::task::Waker::from(Arc::clone(&gate));
+    let forced = force.cancelled();
+    let graceful_requested = graceful_signal.cancelled();
+    tokio::pin!(forced, graceful_requested);
+    let stage = std::future::poll_fn(|cx| {
+        gate.task.register(cx.waker());
+        if let Poll::Ready(result) = connection.as_mut().poll(cx) {
+            return Poll::Ready(Stage::Finished(result));
+        }
+        if gate.take_woken() {
+            let mut cancel_cx = std::task::Context::from_waker(&gate_waker);
+            if forced.as_mut().poll(&mut cancel_cx).is_ready() {
+                return Poll::Ready(Stage::Forced);
+            }
+            if graceful_requested.as_mut().poll(&mut cancel_cx).is_ready() {
+                return Poll::Ready(Stage::Graceful);
+            }
+        }
+        Poll::Pending
+    })
+    .await;
+    let result = match stage {
+        Stage::Finished(result) => result,
+        Stage::Forced => return,
+        Stage::Graceful => {
             graceful(connection.as_mut());
             tokio::select! {
                 result = connection.as_mut() => result,
@@ -294,8 +520,11 @@ where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let connection = http1::Builder::new()
-        .timer(TokioTimer::new())
+        .timer(LazyTimer::new())
         .header_read_timeout(conn.config.header_read_timeout)
+        // One `send` per response instead of a `writev` of head and body: faster for the small responses that
+        // dominate, and a large body costs one extra in-memory copy next to the kernel's own.
+        .writev(false)
         .max_header_size(conn.config.max_header_bytes)
         .max_buf_size(conn.config.max_header_bytes)
         .serve_connection(io, conn.hyper_service())
@@ -352,7 +581,7 @@ where
 {
     use h2_limits::*;
     let connection = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-        .timer(TokioTimer::new())
+        .timer(hyper_util::rt::TokioTimer::new())
         .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
         .max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
         .max_local_error_reset_streams(MAX_LOCAL_ERROR_RESET_STREAMS)

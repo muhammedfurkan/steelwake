@@ -2959,6 +2959,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "matchit",
+ "pin-project-lite",
  "proptest",
  "regex-lite",
  "rustls",

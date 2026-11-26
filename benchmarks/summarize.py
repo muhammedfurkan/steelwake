@@ -12,7 +12,7 @@ rows = [r for r in rows if "error" not in r]
 by = defaultdict(list)
 for r in rows:
     by[(r["route"], r["server"])].append(r)
-servers = sorted({r["server"] for r in rows}, key=["hyper", "axum", "actix", "steelwake", "fastify", "fiber"].index)
+servers = sorted({r["server"] for r in rows}, key=["hyper", "hyper-tpc", "axum", "actix", "steelwake", "steelwake-tpc", "fastify", "fiber"].index)
 routes = list(dict.fromkeys(r["route"] for r in rows))
 out = [f"# Benchmark results: {d.name}", "", "Environment: see environment.json. Raw measurements: raw.jsonl. Median of runs; range is min-max.", ""]
 for route in routes:

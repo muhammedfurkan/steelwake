@@ -4,35 +4,53 @@
 //! values are accepted only if short and drawn from a conservative charset, so
 //! they are safe to echo in headers and logs; otherwise a fresh ID is generated.
 
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName};
 
 /// Header carrying the request ID in both directions.
 pub(crate) const HEADER: &str = "x-request-id";
+/// [`HEADER`] as a name, built at compile time rather than on every response.
+pub(crate) const HEADER_NAME: HeaderName = HeaderName::from_static(HEADER);
+
+/// Hands each thread its own number, so that counting needs no shared counter.
+static THREADS: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// This thread's number (0 until first use) and how many IDs it has generated.
+    static LOCAL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
 const MAX_LEN: usize = 128;
 
 /// Generates unique, hard-to-guess-by-accident IDs without extra dependencies.
 pub(crate) struct RequestIdGenerator {
     state: RandomState,
-    counter: AtomicU64,
 }
 
 impl RequestIdGenerator {
     pub(crate) fn new() -> Self {
         Self {
             state: RandomState::new(),
-            counter: AtomicU64::new(0),
         }
     }
 
     /// 32 lowercase hex digits, formatted on the stack so that the only allocation is the shared string itself.
     pub(crate) fn next(&self) -> Arc<str> {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        let n = self.counter.fetch_add(1, Ordering::Relaxed);
+        // (thread number, per-thread count) is unique across the process; the keyed hash makes the ID unpredictable.
+        // Every request used to bump one shared counter, a cache line all cores fought over.
+        let n = LOCAL.with(|local| {
+            let (mut thread, count) = local.get();
+            if thread == 0 {
+                thread = THREADS.fetch_add(1, Ordering::Relaxed);
+            }
+            local.set((thread, count.wrapping_add(1)));
+            (thread << 40) | (count & ((1 << 40) - 1))
+        });
         let a = self.state.hash_one(n);
         let b = self.state.hash_one(a ^ n.rotate_left(32));
         let mut buffer = [b'0'; 32];

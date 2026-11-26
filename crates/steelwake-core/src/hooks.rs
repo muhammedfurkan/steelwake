@@ -163,10 +163,10 @@ impl StageHooks {
     }
 }
 
-/// Opaque handle to the hooks that apply to one route. The framework passes it to
-/// [`crate::Handler::call`]; it exists so that trait can stay public without exposing hook internals.
+/// Opaque marker the framework passes to [`crate::Handler::call`]; it exists so that trait can stay public without
+/// exposing hook internals. The hooks that apply to the route are read from the request itself.
 #[derive(Clone)]
-pub struct Stages(pub(crate) Arc<StageHooks>);
+pub struct Stages(pub(crate) ());
 
 impl std::fmt::Debug for Stages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -256,7 +256,7 @@ pub(crate) struct Observed {
 
 impl Observed {
     pub(crate) fn start(
-        observers: Arc<[ResponseObserver]>,
+        observers: &Arc<[ResponseObserver]>,
         request_id: &str,
         method: &Method,
         started: Instant,
@@ -266,7 +266,7 @@ impl Observed {
         }
         Self {
             state: Some(Box::new(ObservedState {
-                observers,
+                observers: Arc::clone(observers),
                 request_id: request_id.to_owned(),
                 method: method.clone(),
                 route: None,
@@ -284,9 +284,9 @@ impl Observed {
     }
 
     /// Switches the observers (the route's hooks replace the root's once a route matched).
-    pub(crate) fn retarget(&mut self, observers: Arc<[ResponseObserver]>) {
+    pub(crate) fn retarget(&mut self, observers: &Arc<[ResponseObserver]>) {
         match (&mut self.state, observers.is_empty()) {
-            (Some(state), false) => state.observers = observers,
+            (Some(state), false) => state.observers = Arc::clone(observers),
             (Some(_), true) => self.state = None,
             (None, _) => {}
         }

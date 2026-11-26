@@ -486,6 +486,7 @@ fn compile_routes(
             handler: route.handler.clone(),
             hooks: Arc::clone(&hooks[route.module]),
             scope: Arc::clone(&scopes[route.module]),
+            config: Arc::clone(config),
         });
         let layers: Vec<_> = chain(route.module)
             .iter()

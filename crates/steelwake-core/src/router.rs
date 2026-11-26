@@ -13,6 +13,7 @@ use crate::codes;
 use crate::error::AppError;
 use std::sync::Arc;
 
+use crate::config::ServerConfig;
 use crate::handler::BoxedHandler;
 use crate::hooks::StageHooks;
 use crate::module::RouteService;
@@ -24,6 +25,13 @@ pub(crate) struct RouteCore {
     pub(crate) handler: BoxedHandler,
     pub(crate) hooks: Arc<StageHooks>,
     pub(crate) scope: Arc<Scope>,
+    pub(crate) config: Arc<ServerConfig>,
+}
+
+impl std::fmt::Debug for RouteCore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteCore").finish_non_exhaustive()
+    }
 }
 
 /// A compiled route: its core plus the layered service, if any layers apply.

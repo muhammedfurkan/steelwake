@@ -37,6 +37,7 @@ futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+pin-project-lite.workspace = true
 matchit.workspace = true
 regex-lite.workspace = true
 email_address.workspace = true

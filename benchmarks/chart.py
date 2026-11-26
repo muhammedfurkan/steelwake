@@ -10,11 +10,11 @@ data = collections.defaultdict(list)
 for r in rows:
     data[(r["server"], r["route"])].append(r["rps"])
 med = {k: statistics.median(v) for k, v in data.items()}
-servers = [s for s in ["hyper", "axum", "actix", "steelwake", "fiber", "fastify"] if any(k[0] == s for k in med)]
+servers = [s for s in ["hyper", "hyper-tpc", "axum", "actix", "steelwake", "steelwake-tpc", "fiber", "fastify"] if any(k[0] == s for k in med)]
 routes = [r for r in ["plaintext", "json", "path_query", "post_valid", "post_invalid", "not_found"] if any(k[1] == r for k in med)]
 labels = {"plaintext": "GET /", "json": "GET /json", "path_query": "GET /users/42?verbose=true", "post_valid": "POST /items (valid)",
           "post_invalid": "POST /items (invalid, 422)", "not_found": "GET /nope (404)"}
-colors = {"hyper": "#8b9bb4", "axum": "#6f87a8", "actix": "#a3b3c9", "steelwake": "#0f766e", "fiber": "#c9b28a", "fastify": "#d6a5a5"}
+colors = {"hyper": "#8b9bb4", "axum": "#6f87a8", "actix": "#a3b3c9", "hyper-tpc": "#5d7391", "steelwake": "#0f766e", "steelwake-tpc": "#14b8a6", "fiber": "#c9b28a", "fastify": "#d6a5a5"}
 peak = max(med.values())
 W, left, right, top = 980, 250, 90, 70
 bar_h, gap, group_gap = 14, 3, 16

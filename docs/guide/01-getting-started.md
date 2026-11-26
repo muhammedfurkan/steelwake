@@ -24,6 +24,27 @@ Everything is *declared* first and only started by `build`/`listen`: no provider
 file is opened until then. `App::describe` validates the same declarations without running any provider code (that is what
 `steelwake check`, `steelwake routes` and the manifest use).
 
+## Choosing a runtime layout
+
+`listen` serves connections on the ambient Tokio runtime, whose workers steal work from each other. That suits mixed
+workloads and a few very busy connections. For a CPU-bound server with many connections, `listen_thread_per_core` serves
+them on dedicated threads instead: each runs its own single-threaded runtime, connections are dealt out round robin and never
+move, so there is no work stealing and no cross-core wake-up.
+
+```rust,no_run
+use steelwake::prelude::*;
+
+# async fn run() -> Result<()> {
+let mut app = App::new();
+app.get("/", || async { "Hello World" })?;
+app.listen_thread_per_core(3000, 4).await
+# }
+```
+
+Handlers must not block a worker thread (that is the usual rule, with less slack: a blocked worker stalls its share of the
+connections). Lifecycle hooks and providers keep running on the caller's runtime, and shutdown behaves exactly as for `listen`.
+The benchmark in `docs/benchmarks.md` shows what it costs and saves.
+
 ## Typed handlers
 
 Handlers are async functions whose arguments say what they need.

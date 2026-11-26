@@ -14,7 +14,7 @@ use crate::body::HttpBody;
 use crate::codes;
 use crate::config::ServerConfig;
 use crate::error::{AppError, Result};
-use crate::scope::Scope;
+use crate::router::RouteCore;
 
 /// Everything about a request except its body: method, URI, headers,
 /// extensions, decoded path parameters, the provider registry and the request ID.
@@ -24,8 +24,8 @@ use crate::scope::Scope;
 pub struct RequestHead {
     pub(crate) parts: Parts,
     pub(crate) params: Vec<(String, String)>,
-    pub(crate) scope: Arc<Scope>,
-    pub(crate) config: Arc<ServerConfig>,
+    /// The route this request matched: its scope, hooks and the server configuration, behind one reference count.
+    pub(crate) core: Arc<RouteCore>,
     pub(crate) request_id: Arc<str>,
 }
 
@@ -108,7 +108,7 @@ impl RequestHead {
 
     /// Returns the registered singleton `T`.
     pub fn service<T: Any + Send + Sync>(&self) -> Result<Arc<T>> {
-        self.scope.get::<T>().ok_or_else(|| {
+        self.core.scope.get::<T>().ok_or_else(|| {
             AppError::from_code(
                 &codes::SERVICE_UNAVAILABLE_PROVIDER,
                 "A required service is not available.",
@@ -121,7 +121,7 @@ impl RequestHead {
     }
 
     pub(crate) fn config(&self) -> &ServerConfig {
-        &self.config
+        &self.core.config
     }
 
     /// An empty stand-in used while the real head is lent to a hook. Allocates nothing.
@@ -129,8 +129,7 @@ impl RequestHead {
         RequestHead {
             parts: http::Request::new(()).into_parts().0,
             params: Vec::new(),
-            scope: Arc::clone(&self.scope),
-            config: Arc::clone(&self.config),
+            core: Arc::clone(&self.core),
             request_id: Arc::clone(&self.request_id),
         }
     }

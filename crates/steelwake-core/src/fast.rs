@@ -1,0 +1,241 @@
+//! The network server's per-request entry point, with a short path for the common request.
+//!
+//! Going through `TowerToHyperService`, an async block and `AppService::handle` costs an allocation of several
+//! kilobytes per request and a copy of that state each time it is moved. Most requests need none of the machinery
+//! that justifies it (outer layers, Tower layers on the route, `on_request`/`on_send`/`on_response` hooks, an error
+//! before routing). For those the work is decided synchronously, here, and what is left to poll is one small future:
+//! the handler, under the panic guard and the handler deadline. Everything else takes the general path
+//! ([`AppService::handle`]), which has the same behaviour by construction and is the one the in-process test client
+//! always uses; `tests/` exercise both over a real socket.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Instant;
+
+use futures_util::future::BoxFuture;
+use http::Method;
+use http::header::CONTENT_LENGTH;
+use hyper::body::Incoming;
+use pin_project_lite::pin_project;
+
+use crate::body::HttpBody;
+use crate::context::{Context, PeerAddr, RequestHead};
+use crate::error::AppError;
+use crate::request_id;
+use crate::response::{IntoResponse, Response};
+use crate::service::{AppService, Guard, Guarded, Lookup, complete, lookup, render};
+use crate::signals::Shutdown;
+
+/// What every request of one connection shares. One `Arc` of it is cloned per request, and no other connection
+/// touches that reference count.
+pub(crate) struct ConnShared {
+    pub(crate) app: AppService,
+    pub(crate) peer: SocketAddr,
+    pub(crate) signals: Shutdown,
+}
+
+/// The Hyper service of one connection.
+#[derive(Clone)]
+pub(crate) struct ConnService(pub(crate) Arc<ConnShared>);
+
+/// Holds one in-flight admission slot, and the connection state it was taken from, until dropped.
+struct Admission(Arc<ConnShared>);
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.0.app.inner.in_flight.release();
+    }
+}
+
+pin_project! {
+    #[project = CallProj]
+    pub(crate) enum CallFuture {
+        /// The common request: a routed handler with nothing around it.
+        Fast {
+            #[pin]
+            work: Guarded<BoxFuture<'static, Response>>,
+            admission: Admission,
+            request_id: Arc<str>,
+            span: tracing::Span,
+            is_head: bool,
+            started: Option<Instant>,
+        },
+        /// A request that matched no route, answered without ever being polled.
+        Unrouted {
+            response: Option<http::Response<HttpBody>>,
+        },
+        /// Anything else: the general pipeline.
+        General {
+            fut: BoxFuture<'static, Result<http::Response<HttpBody>, Infallible>>,
+        },
+    }
+}
+
+impl hyper::service::Service<http::Request<Incoming>> for ConnService {
+    type Response = http::Response<HttpBody>;
+    type Error = Infallible;
+    type Future = CallFuture;
+
+    fn call(&self, mut request: http::Request<Incoming>) -> CallFuture {
+        // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
+        request.extensions_mut().insert(PeerAddr(self.0.peer));
+        request.extensions_mut().insert(self.0.signals.clone());
+        self.dispatch(request)
+    }
+}
+
+impl ConnService {
+    fn dispatch(&self, request: http::Request<Incoming>) -> CallFuture {
+        let shared = &self.0;
+        let inner = &*shared.app.inner;
+        let (parts, body) = request.into_parts();
+        let config = &inner.config;
+
+        // The conditions under which the general pipeline would add anything to what the handler does.
+        let eligible = shared.app.outer.is_none()
+            && !inner.in_flight.is_full()
+            && parts.uri.path().starts_with('/')
+            && parts
+                .headers
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .is_none_or(|len| len <= config.max_body_bytes as u64);
+        if eligible {
+            match lookup(inner.router.resolve(&parts.method, parts.uri.path())) {
+                Lookup::Route(route, params, pattern) => {
+                    let hooks = &route.core.hooks;
+                    if route.layered.is_none()
+                        && hooks.on_request.is_empty()
+                        && hooks.on_send.is_empty()
+                        && hooks.on_response.is_empty()
+                        && inner.in_flight.acquire()
+                    {
+                        let admission = Admission(Arc::clone(shared));
+                        let (request_id, span, started) = begin(inner, &parts);
+                        span.record("route", pattern);
+                        let is_head = parts.method == Method::HEAD;
+                        let body = HttpBody::new_limited(body, config.max_body_bytes);
+                        let head = RequestHead {
+                            parts,
+                            params,
+                            core: Arc::clone(&route.core),
+                            request_id: Arc::clone(&request_id),
+                        };
+                        let work = route
+                            .core
+                            .handler
+                            .call(Context::from_parts(head, Some(body)));
+                        return CallFuture::Fast {
+                            work: Guarded::new(work, config.handler_deadline, config.catch_panics),
+                            admission,
+                            request_id,
+                            span,
+                            is_head,
+                            started,
+                        };
+                    }
+                }
+                Lookup::Unrouted(response)
+                    if inner.root_hooks.on_send.is_empty()
+                        && inner.root_hooks.on_response.is_empty() =>
+                {
+                    let (request_id, span, started) = begin(inner, &parts);
+                    let _entered = span.enter();
+                    let response = render(response, &request_id, config);
+                    return CallFuture::Unrouted {
+                        response: Some(complete(
+                            response,
+                            &request_id,
+                            parts.method == Method::HEAD,
+                            None,
+                            &span,
+                            started,
+                        )),
+                    };
+                }
+                Lookup::Unrouted(_) => {}
+            }
+        }
+
+        let mut app = shared.app.clone();
+        let request = http::Request::from_parts(parts, body);
+        CallFuture::General {
+            fut: Box::pin(tower_service::Service::call(&mut app, request)),
+        }
+    }
+}
+
+/// The request ID, the span and (when someone is listening for it) the start time of a request.
+fn begin(
+    inner: &crate::service::Inner,
+    parts: &http::request::Parts,
+) -> (Arc<str>, tracing::Span, Option<Instant>) {
+    let request_id: Arc<str> =
+        request_id::from_headers(&parts.headers).unwrap_or_else(|| inner.ids.next());
+    let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
+    // One span per request, as in the general pipeline (see `AppService::handle`), unless no subscriber wants spans
+    // at this level: then it would be built only to be thrown away.
+    let span = if tracing::level_enabled!(tracing::Level::INFO) {
+        tracing::info_span!(
+            "http.request",
+            request_id = %request_id,
+            method = %parts.method,
+            route = tracing::field::Empty,
+            status = tracing::field::Empty,
+        )
+    } else {
+        tracing::Span::none()
+    };
+    (request_id, span, started)
+}
+
+impl Future for CallFuture {
+    type Output = Result<http::Response<HttpBody>, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        match self.project() {
+            CallProj::General { fut } => fut.as_mut().poll(cx),
+            CallProj::Unrouted { response } => {
+                Poll::Ready(Ok(response.take().unwrap_or_else(|| {
+                    // Polled again after completing: a contract violation by the caller, answered rather than panicked.
+                    let mut gone = http::Response::new(HttpBody::empty());
+                    *gone.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+                    gone
+                })))
+            }
+            CallProj::Fast {
+                work,
+                admission,
+                request_id,
+                span,
+                is_head,
+                started,
+            } => {
+                // The span stays entered for the whole poll: the handler's events, error rendering and the
+                // completion event all belong to the request.
+                let _entered = span.enter();
+                let outcome = match work.poll(cx) {
+                    Poll::Ready(outcome) => outcome,
+                    Poll::Pending => return Poll::Pending,
+                };
+                let response = match outcome {
+                    Guard::Done(response) => response,
+                    Guard::Panicked => {
+                        tracing::error!("handler panicked; returning a sanitised 500");
+                        AppError::internal("handler panicked").into_response()
+                    }
+                    Guard::Elapsed => AppError::deadline_exceeded().into_response(),
+                };
+                let response = render(response, request_id, &admission.0.app.inner.config);
+                Poll::Ready(Ok(complete(
+                    response, request_id, *is_head, None, span, *started,
+                )))
+            }
+        }
+    }
+}

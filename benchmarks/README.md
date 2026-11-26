@@ -11,6 +11,8 @@ equivalent minimal Hyper/Axum baseline; whether a run met it is stated per run i
 | `axum` | Axum 0.8 | `Cargo.lock` |
 | `actix` | Actix Web 4 | `Cargo.lock` |
 | `steelwake` | This repository (`crates/steelwake`, path dependency) | working tree |
+| `hyper-tpc` | The same hand-routed hyper service on a thread-per-core layout (one single-threaded runtime per worker, `SO_REUSEPORT`-free round-robin acceptor), to separate the runtime layout from Steelwake's own cost | `Cargo.lock` |
+| `steelwake-tpc` | `steelwake` started with `THREAD_PER_CORE=<workers>` (`App::listen_thread_per_core`) | working tree |
 | `fastify` | Fastify 5.12.8 on Node (single process) | `fastify/package.json` |
 | `fiber` | Fiber v2.52.16 on Go (`GOMAXPROCS=4`) | `fiber/go.mod` |
 
@@ -51,3 +53,11 @@ python3 chart.py results/<name>          # throughput.svg, standard library only
   stay at about 184 k req/s with a stronger load generator), so a remaining gap may be larger than the table shows.
   Reproduce: `python3 run.py --runs 5 --duration 8 --warmup 2 --connections 64 --loadgen-threads 4 --out results/<name>` then
   `python3 summarize.py results/<name>`. Machine load differs between runs (other applications were running during both).
+* `results/2026-11-26-linux-epyc-2`: the same Linux VM after the request-path work in `docs/adr/0027-request-path-performance.md`; all six
+  servers above (`hyper`, `hyper-tpc`, `axum`, `actix`, `steelwake`, `steelwake-tpc`), 5 runs of 8 s, 2 s warm-up.
+  * `standard/`: the usual setup, `python3 run.py --servers hyper,hyper-tpc,axum,actix,steelwake,steelwake-tpc --runs 5 --duration 8 --warmup 2 --connections 64 --loadgen-threads 4 --server-cpus 8-11 --loadgen-cpus 12-15 --out results/<name>`.
+    Capped by the load generator at about 180–190 k req/s, so differences of a few percent are not resolvable.
+  * `server-bound/`: 2 server workers on 2 pinned vCPUs and a load generator with 6 threads on 6 others (`--workers 2 --server-cpus 8-9 --loadgen-threads 6 --loadgen-cpus 10-15 --connections 96`), where the server, not the load generator, is the limit.
+  Steelwake is at 0.80–0.97× of raw Hyper in the standard run and 0.70–0.92× in the server-bound run (0.82–1.05× in thread-per-core mode),
+  behind raw Hyper and Actix and level with or ahead of Axum on most routes; **the goal was not met**. Other applications and the host's
+  other tenants were running; `background-load.log` samples them.

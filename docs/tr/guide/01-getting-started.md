@@ -24,6 +24,27 @@ Her şey önce *bildirilir* ve yalnızca `build`/`listen` ile başlatılır: o a
 bağlanmaz ve hiçbir dosya açılmaz. `App::describe` aynı bildirimleri hiçbir provider kodu çalıştırmadan doğrular (`steelwake check`,
 `steelwake routes` ve manifest bunu kullanır).
 
+## Çalışma zamanı düzenini seçmek
+
+`listen`, bağlantıları ortamdaki Tokio runtime'ında sunar; bu runtime'ın worker'ları birbirinden iş çalar. Bu, karışık yükler ve
+birkaç çok yoğun bağlantı için uygundur. Çok bağlantılı ve CPU'ya bağlı bir sunucuda `listen_thread_per_core` bağlantıları
+bunun yerine ayrılmış thread'lerde sunar: her biri kendi tek thread'li runtime'ını çalıştırır, bağlantılar sırayla dağıtılır ve yer
+değiştirmez; yani iş çalma ve çekirdekler arası uyandırma yoktur.
+
+```rust,no_run
+use steelwake::prelude::*;
+
+# async fn run() -> Result<()> {
+let mut app = App::new();
+app.get("/", || async { "Hello World" })?;
+app.listen_thread_per_core(3000, 4).await
+# }
+```
+
+Handler'lar bir worker thread'ini bloke etmemelidir (olağan kural, ama payı daha az: bloke olan bir worker kendi bağlantı payını
+durdurur). Yaşam döngüsü hook'ları ve provider'lar çağıranın runtime'ında çalışmaya devam eder; kapanış `listen` ile aynı davranır.
+Maliyeti ve kazancı `docs/benchmarks.md` içindeki benchmark gösterir.
+
 ## Tipli handler'lar
 
 Handler'lar, argümanları neye ihtiyaç duyduklarını söyleyen async fonksiyonlardır.

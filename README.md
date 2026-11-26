@@ -313,8 +313,49 @@ vCPUs, load generator on 4 others, median of 5 runs of 8 s.
 
 Here Steelwake is at **0.69 to 0.87 times raw Hyper** (0.73 to 0.91 times Axum), so the design goal of at most 5 % overhead is **not met
 on this machine**. The macOS run above was capped by the load generator and hid the gap. The slowest routes are the error paths (422:
-0.69×, 404: 0.76×). Nothing has been optimised for this result yet; the next step is a profile on Linux. The machine is shared with other
+0.69×, 404: 0.76×). This was the starting point for [ADR 0027](docs/adr/0027-request-path-performance.md); the results after it follow below. The machine is shared with other
 services, so treat the numbers as indicative. Data: [`benchmarks/results/2026-11-26-linux-epyc/`](benchmarks/results/2026-11-26-linux-epyc/results.md).
+
+#### After the request-path work (ADR 0027)
+
+Same VM, same protocol, after the changes in [ADR 0027](docs/adr/0027-request-path-performance.md): a short path for the common request, a lazy header timer and an opt-in
+thread-per-core runtime (`App::listen_thread_per_core`). Two setups, each the median of 5 runs of 8 s, quotient to raw Hyper on the
+default multi-threaded runtime. Rows marked thread-per-core run on the same layout (one single-threaded runtime per worker).
+
+![Requests per second by route and framework on Linux, after ADR 0027](benchmarks/results/2026-11-26-linux-epyc-2/standard/throughput.svg)
+
+*Standard setup* (4 server workers on 4 pinned vCPUs, load generator on 4 others, 64 connections). The load generator is the limit here
+(about 180–190k req/s), so differences of a few percent are noise:
+
+| Server | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.00× | 0.96× | 0.96× | 1.02× | 0.94× | 0.99× |
+| Axum 0.8 | 1.02× | 0.96× | 0.91× | 0.96× | 0.94× | 0.98× |
+| Actix Web 4.20 | 1.01× | 0.95× | 0.94× | 0.99× | 1.02× | 0.97× |
+| **Steelwake** | 0.97× | 0.93× | 0.92× | 0.94× | 0.80× | 0.90× |
+| **Steelwake, thread-per-core** | 0.97× | 0.98× | 0.92× | 0.99× | 0.94× | 0.96× |
+
+*Server-bound setup* (2 server workers on 2 pinned vCPUs, load generator with 6 threads on 6 others, 96 connections), where the server,
+not the load generator, is the limit:
+
+| Server | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.10× | 1.12× | 1.10× | 1.18× | 1.09× | 1.11× |
+| Axum 0.8 | 0.86× | 0.75× | 0.75× | 0.90× | 0.82× | 0.85× |
+| Actix Web 4.20 | 1.08× | 1.03× | 0.92× | 1.10× | 0.96× | 1.06× |
+| **Steelwake** | 0.84× | 0.82× | 0.81× | 0.92× | 0.70× | 0.79× |
+| **Steelwake, thread-per-core** | 0.97× | 0.97× | 0.98× | 1.05× | 0.82× | 0.92× |
+
+Steelwake went from 0.69–0.87× to 0.80–0.97× of raw Hyper in the default runtime (standard setup) and, in the server-bound setup, passes
+Axum on four routes in the default runtime and on five in thread-per-core mode. **The goal of at most 5 % overhead against raw Hyper, and of
+beating Hyper and Actix, is not met**: in the server-bound setup Steelwake is at 0.70–0.92× of Hyper by default and 0.82–1.05× in
+thread-per-core mode, while a bare thread-per-core Hyper reaches 1.09–1.18× and Actix 0.92–1.10×. The gap to bare thread-per-core Hyper is
+about 1.3 µs of user CPU per request (about 3.6–4.1 µs against about 2.1 µs; Actix about 2.7 µs), spread over many small items. The
+`422` route is the weakest in the default runtime (0.80× and 0.70×) and has not been isolated further. Kernel time (about 9–12 µs per
+request) is the same for every server and dominates, so the differences above are a few percent of the total.
+Data and environment: [`benchmarks/results/2026-11-26-linux-epyc-2/`](benchmarks/results/2026-11-26-linux-epyc-2/standard/results.md) (`standard/`, `server-bound/`).
 
 ## Architecture
 

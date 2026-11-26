@@ -70,6 +70,7 @@ toml = { version = "1.2", default-features = false, features = ["std", "serde", 
 clap = { version = "4.6", features = ["derive"] }
 notify = "8"
 tempfile = "3"
+pin-project-lite = "0.2"
 tokio = { version = "1.54", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 tower = { version = "0.5.3", default-features = false }

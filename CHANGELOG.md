@@ -33,6 +33,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
   (ADR 0022). On the macOS benchmark machine this moved Steelwake from 0.77–0.87× to 0.95–1.00× of raw
   Hyper and Axum (`benchmarks/results/`). On a CPU-pinned Linux VM it is at 0.69–0.87× of raw Hyper, so the 5 % overhead goal is not
   met there (see `benchmarks/results/2026-11-26-linux-epyc/`); not a promise.
+* Request path (ADR 0027): a short path for requests that need no outer layer, route layer or request/send/response hook (the
+  general pipeline is unchanged and is what the test client uses), a lazy HTTP/1 header-read timer, `writev(false)`, and
+  an opt-in thread-per-core runtime, `App::listen_thread_per_core(port, workers)`. On the CPU-pinned Linux VM Steelwake moved from
+  0.69–0.87× to 0.80–0.97× of raw Hyper (default runtime) and is at or ahead of Axum on most routes; it is **still behind raw
+  Hyper and Actix**, and the 5 % overhead goal is not met (`benchmarks/results/2026-11-26-linux-epyc-2/`); not a promise.
 * `steelwake-auth` no longer packages its test key pairs.
 
 ### Known issues and limitations

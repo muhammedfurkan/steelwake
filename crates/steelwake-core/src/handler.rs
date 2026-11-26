@@ -71,12 +71,8 @@ impl BoxedHandler {
         }))
     }
 
-    pub(crate) fn call(
-        &self,
-        ctx: Context,
-        hooks: Arc<StageHooks>,
-    ) -> BoxFuture<'static, Response> {
-        self.0.call(ctx, Stages(hooks))
+    pub(crate) fn call(&self, ctx: Context) -> BoxFuture<'static, Response> {
+        self.0.call(ctx, Stages(()))
     }
 
     pub(crate) fn requirements(&self) -> Vec<Requirement> {
@@ -99,12 +95,13 @@ where
     Res: IntoResponse,
 {
     fn call(self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response> {
+        let _ = hooks;
         Box::pin(async move {
             let mut ctx = ctx;
-            if let Err(response) = run_stage(&hooks.0.pre_parsing, &mut ctx).await {
+            if let Err(response) = run_stage(|h| &h.pre_parsing, &mut ctx).await {
                 return *response;
             }
-            if let Err(response) = run_stage(&hooks.0.pre_handler, &mut ctx).await {
+            if let Err(response) = run_stage(|h| &h.pre_handler, &mut ctx).await {
                 return *response;
             }
             self().await.into_response()
@@ -114,17 +111,20 @@ where
     fn requirements(_out: &mut Vec<Requirement>) {}
 }
 
-/// Runs one request-hook stage over the context's head. `Err` is the short-circuit response.
+/// Runs one request-hook stage (`select` picks the list from the route's hooks) over the context's head. `Err` is the
+/// short-circuit response. A stage with no hooks costs a check and nothing else: in particular it does not touch the
+/// route's reference count, which every request of every connection would otherwise bounce between cores.
 async fn run_stage(
-    hooks: &[crate::hooks::RequestHook],
+    select: fn(&StageHooks) -> &[crate::hooks::RequestHook],
     ctx: &mut Context,
 ) -> std::result::Result<(), Box<Response>> {
-    if hooks.is_empty() {
+    if select(&ctx.head.core.hooks).is_empty() {
         return Ok(());
     }
+    let route = Arc::clone(&ctx.head.core);
     let shell = ctx.head.hollow();
     let head = std::mem::replace(&mut ctx.head, shell);
-    ctx.head = run_forward(hooks, head).await?;
+    ctx.head = run_forward(select(&route.hooks), head).await?;
     Ok(())
 }
 
@@ -141,6 +141,7 @@ macro_rules! impl_handler {
             Last: FromRequest<M> + 'static,
         {
             fn call(self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response> {
+                let _ = hooks;
                 Box::pin(async move {
                     let mut ctx = ctx;
                     $(
@@ -149,13 +150,13 @@ macro_rules! impl_handler {
                             Err(err) => return err.into_response(),
                         };
                     )*
-                    if let Err(response) = run_stage(&hooks.0.pre_parsing, &mut ctx).await {
+                    if let Err(response) = run_stage(|h| &h.pre_parsing, &mut ctx).await {
                         return *response;
                     }
                     // A body consumer that takes the whole `Context` leaves nothing for hooks to
                     // inspect afterwards, so `pre_handler` runs first in that case.
                     if Last::TAKES_CONTEXT {
-                        if let Err(response) = run_stage(&hooks.0.pre_handler, &mut ctx).await {
+                        if let Err(response) = run_stage(|h| &h.pre_handler, &mut ctx).await {
                             return *response;
                         }
                     }
@@ -164,7 +165,7 @@ macro_rules! impl_handler {
                         Err(err) => return err.into_response(),
                     };
                     if !Last::TAKES_CONTEXT {
-                        if let Err(response) = run_stage(&hooks.0.pre_handler, &mut ctx).await {
+                        if let Err(response) = run_stage(|h| &h.pre_handler, &mut ctx).await {
                             return *response;
                         }
                     }
