@@ -9,7 +9,7 @@ should repeat it. Status words:
 * **NOT RUN / NOT RELEASED** — not attempted, or a release step that must not happen without maintainer approval.
 
 Everything was executed on **macOS aarch64 (Apple M2 Pro) and, for the gate, a Linux aarch64 Docker VM, Rust 1.99.1, loopback only**. The CI workflows for
-Linux, macOS and Windows exist but **have never run on GitHub**; Windows was never run at all. Nothing has been published, tagged or reserved.
+Linux, macOS and Windows ran green on GitHub for the commit that added ADR 0027 (the Windows job covers the crates that need no external service; it needed a fix to the MCP sandbox environment first, and the Linux container job a disk clean-up step); the docs workflow ran green after its Python version was raised to 3.13. Nothing has been published, tagged or reserved.
 
 | Area | Status | Evidence (tests are `crate/tests/file.rs` unless noted) | Gap |
 |---|---|---|---|

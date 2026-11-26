@@ -384,7 +384,7 @@ Run on macOS arm64 and, for the test gate, Linux aarch64 (Docker), Rust 1.99.1, 
   `mailpit` and, once, a real SMTP provider (message accepted); S3 conformance against RustFS, SeaweedFS and Garage; OpenID Connect against Dex.
 * Libraries were also fuzzed with libFuzzer for short smoke runs (HTTP pipeline, JWT verification, storage keys).
 
-Not done: Windows has never run; the CI workflows have never run on GitHub; Amazon S3 and a production OpenID
+Not done: Windows is covered only by the CI job for the crates that need no external service; Amazon S3 and a production OpenID
 provider were not tested; there is no independent security review; coverage-guided fuzzing was only run briefly.
 The full list is in [`docs/verification-status.md`](docs/verification-status.md) and [`docs/feature-matrix.md`](docs/feature-matrix.md).
 
