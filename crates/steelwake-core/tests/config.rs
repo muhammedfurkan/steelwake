@@ -491,6 +491,12 @@ fn real_files_are_read_and_named_by_path() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[derive(Debug, Deserialize)]
+struct DotenvConfig {
+    name: String,
+    other: String,
+}
+
 #[test]
 fn dotenv_is_opt_in_and_real_environment_wins() {
     let dotenv = "STEELWAKE_NAME=from-dotenv\nSTEELWAKE_OTHER=\"quoted value\"\n";
@@ -501,15 +507,10 @@ fn dotenv_is_opt_in_and_real_environment_wins() {
         .unwrap();
     assert_eq!(without.name, "file", "without .dotenv_str nothing is read");
 
-    #[derive(Debug, Deserialize)]
-    struct C {
-        name: String,
-        other: String,
-    }
     let loaded = ConfigBuilder::new()
         .env_prefix("STEELWAKE")
         .dotenv_str(dotenv)
-        .load::<C>()
+        .load::<DotenvConfig>()
         .unwrap();
     assert_eq!(
         (loaded.name.as_str(), loaded.other.as_str()),
@@ -527,7 +528,7 @@ fn dotenv_is_opt_in_and_real_environment_wins() {
         .env_prefix("STEELWAKE")
         .dotenv_str(dotenv)
         .env_vars(vars([("STEELWAKE_NAME", "real")]))
-        .load::<C>()
+        .load::<DotenvConfig>()
         .unwrap();
     assert_eq!(real.name, "real");
     assert_eq!(

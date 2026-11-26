@@ -9,6 +9,16 @@ Thanks for your interest in Steelwake. The project is pre-release; the rules bel
   Without them, run the rest with `cargo test --workspace --exclude steelwake-postgres --exclude steelwake-redis --exclude steelwake-queue --exclude steelwake-storage --exclude steelwake-email --exclude steelwake-telemetry`,
   or use the Docker recipe in `scripts/linux/` (`JOBS=2 scripts/linux/run-gate.sh`).
 
+## Automatic checks
+```bash
+scripts/install-hooks.sh   # once per clone: pre-commit runs fmt and clippy -D warnings (and the docs checks when docs change),
+                           # pre-push runs the quick gate
+```
+The workspace lints in `Cargo.toml` are part of the contract: `missing_docs`, `clippy::missing_errors_doc`,
+`clippy::missing_panics_doc`, `clippy::doc_markdown`, `clippy::too_many_lines` and `clippy::cognitive_complexity` (thresholds in
+`clippy.toml`) and the rustdoc lints all fail the build. Every public item is documented, every fallible public function has an
+`# Errors` section, and a function that grows past the thresholds is split into named helpers.
+
 ## Before you open a pull request
 ```bash
 ./scripts/gate.sh          # fmt, check, clippy -D warnings, tests, doc tests, minimal-feature builds, docs, release build

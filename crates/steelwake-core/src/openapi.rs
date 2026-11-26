@@ -1,8 +1,8 @@
-//! OpenAPI 3.1 generation from the frozen [`AppDescriptor`] (never from a running app).
+//! `OpenAPI` 3.1 generation from the frozen [`AppDescriptor`] (never from a running app).
 //!
 //! Deterministic: the same descriptor and options always produce byte-identical JSON (all maps are
 //! sorted, operations are keyed by method). Undocumented routes are listed with
-//! `x-steelwake-undocumented: true` and no schemas; wildcard routes (which OpenAPI cannot express)
+//! `x-steelwake-undocumented: true` and no schemas; wildcard routes (which `OpenAPI` cannot express)
 //! are left out of `paths` and named in `x-steelwake-unrepresentable`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use crate::describe::{AppDescriptor, RouteInfo};
+use crate::doc::RouteDocInfo;
 
 /// Options for [`generate`].
 #[derive(Debug, Clone)]
@@ -119,7 +120,151 @@ fn is_wildcard(path: &str) -> bool {
     path.contains("{*")
 }
 
-/// Builds the OpenAPI 3.1 document.
+/// What the operations referenced while they were built: the shared parts of the document follow from it.
+#[derive(Default)]
+struct Usage {
+    tags: BTreeSet<String>,
+    schemes: BTreeSet<String>,
+    needs_problem: bool,
+}
+
+/// The operation object of a documented route.
+fn documented_operation(doc: &RouteDocInfo, usage: &mut Usage) -> Map<String, Value> {
+    let mut operation = Map::new();
+    operation.insert("operationId".into(), json!(doc.operation_id));
+    if let Some(s) = &doc.summary {
+        operation.insert("summary".into(), json!(s));
+    }
+    if let Some(d) = &doc.description {
+        operation.insert("description".into(), json!(d));
+    }
+    if !doc.tags.is_empty() {
+        operation.insert("tags".into(), json!(doc.tags));
+        usage.tags.extend(doc.tags.iter().cloned());
+    }
+    if doc.deprecated {
+        operation.insert("deprecated".into(), json!(true));
+    }
+    let parameters: Vec<Value> = doc
+        .parameters
+        .iter()
+        .map(|p| json!({"name": p.name, "in": p.location, "required": p.required, "schema": p.schema}))
+        .collect();
+    if !parameters.is_empty() {
+        operation.insert("parameters".into(), Value::Array(parameters));
+    }
+    if let Some(body) = &doc.request_body {
+        operation.insert(
+            "requestBody".into(),
+            json!({"required": true, "content": {"application/json": {"schema": body}}}),
+        );
+    }
+    operation.insert("responses".into(), Value::Object(responses(doc, usage)));
+    if !doc.security.is_empty() {
+        let requirements: Vec<Value> = doc
+            .security
+            .iter()
+            .map(|s| json!({ s.as_str(): [] }))
+            .collect();
+        usage.schemes.extend(doc.security.iter().cloned());
+        operation.insert("security".into(), Value::Array(requirements));
+    }
+    operation
+}
+
+/// The declared responses of a route, then one problem response per documented error status that no
+/// declared response already covers.
+fn responses(doc: &RouteDocInfo, usage: &mut Usage) -> Map<String, Value> {
+    let mut responses = Map::new();
+    for r in &doc.responses {
+        let mut response = Map::new();
+        response.insert("description".into(), json!(r.description));
+        if let Some(schema) = &r.schema {
+            response.insert(
+                "content".into(),
+                json!({"application/json": {"schema": schema}}),
+            );
+        }
+        responses.insert(r.status.to_string(), Value::Object(response));
+    }
+    let mut by_status: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+    for e in &doc.errors {
+        by_status
+            .entry(e.status)
+            .or_default()
+            .push(format!("{} ({})", e.title, e.code));
+    }
+    for (status, titles) in by_status {
+        usage.needs_problem = true;
+        responses.entry(status.to_string()).or_insert_with(|| {
+            json!({
+                "description": titles.join("; "),
+                "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+            })
+        });
+    }
+    responses
+}
+
+/// The operation object of an undocumented route, with a unique generated operation ID.
+fn undocumented_operation(
+    route: &RouteInfo,
+    used_ids: &mut BTreeSet<String>,
+) -> Map<String, Value> {
+    let mut operation = Map::new();
+    let base = fallback_operation_id(route);
+    let mut id = base.clone();
+    let mut n = 2;
+    while !used_ids.insert(id.clone()) {
+        id = format!("{base}_{n}");
+        n += 1;
+    }
+    operation.insert("operationId".into(), json!(id));
+    operation.insert("x-steelwake-undocumented".into(), json!(true));
+    let parameters: Vec<Value> = crate::doc::template_params(&route.path)
+        .into_iter()
+        .map(|(name, _)| json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}}))
+        .collect();
+    if !parameters.is_empty() {
+        operation.insert("parameters".into(), Value::Array(parameters));
+    }
+    operation.insert(
+        "responses".into(),
+        json!({"default": {"description": "Undocumented: the response shape is not declared."}}),
+    );
+    operation
+}
+
+/// The `components` object: the descriptor's schemas, the shared `Problem` schema when some route
+/// documents an error, and the security schemes that routes actually use.
+fn components(
+    descriptor: &AppDescriptor,
+    options: &OpenApiOptions,
+    usage: &Usage,
+) -> Map<String, Value> {
+    let mut schemas: Map<String, Value> = descriptor
+        .schemas
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if usage.needs_problem {
+        schemas.insert("Problem".into(), problem_schema());
+    }
+    let mut components = Map::new();
+    components.insert("schemas".into(), Value::Object(schemas));
+    let schemes: Map<String, Value> = options
+        .security_schemes
+        .iter()
+        .filter(|(name, _)| usage.schemes.contains(*name))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !schemes.is_empty() {
+        components.insert("securitySchemes".into(), Value::Object(schemes));
+    }
+    components
+}
+
+/// Builds the `OpenAPI` 3.1 document.
 pub fn generate(descriptor: &AppDescriptor, options: &OpenApiOptions) -> Value {
     let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut unrepresentable = Vec::new();
@@ -128,127 +273,24 @@ pub fn generate(descriptor: &AppDescriptor, options: &OpenApiOptions) -> Value {
         .iter()
         .filter_map(|r| r.doc.as_ref().map(|d| d.operation_id.clone()))
         .collect();
-    let mut tags: BTreeSet<String> = BTreeSet::new();
-    let mut used_schemes: BTreeSet<String> = BTreeSet::new();
-    let mut needs_problem = false;
+    let mut usage = Usage::default();
 
     for route in &descriptor.routes {
         if is_wildcard(&route.path) {
             unrepresentable.push(route.id.clone());
             continue;
         }
-        let mut operation = Map::new();
-        match &route.doc {
-            Some(doc) => {
-                operation.insert("operationId".into(), json!(doc.operation_id));
-                if let Some(s) = &doc.summary {
-                    operation.insert("summary".into(), json!(s));
-                }
-                if let Some(d) = &doc.description {
-                    operation.insert("description".into(), json!(d));
-                }
-                if !doc.tags.is_empty() {
-                    operation.insert("tags".into(), json!(doc.tags));
-                    tags.extend(doc.tags.iter().cloned());
-                }
-                if doc.deprecated {
-                    operation.insert("deprecated".into(), json!(true));
-                }
-                let parameters: Vec<Value> = doc
-                    .parameters
-                    .iter()
-                    .map(|p| json!({"name": p.name, "in": p.location, "required": p.required, "schema": p.schema}))
-                    .collect();
-                if !parameters.is_empty() {
-                    operation.insert("parameters".into(), Value::Array(parameters));
-                }
-                if let Some(body) = &doc.request_body {
-                    operation.insert("requestBody".into(), json!({"required": true, "content": {"application/json": {"schema": body}}}));
-                }
-                let mut responses = Map::new();
-                for r in &doc.responses {
-                    let mut response = Map::new();
-                    response.insert("description".into(), json!(r.description));
-                    if let Some(schema) = &r.schema {
-                        response.insert(
-                            "content".into(),
-                            json!({"application/json": {"schema": schema}}),
-                        );
-                    }
-                    responses.insert(r.status.to_string(), Value::Object(response));
-                }
-                let mut by_status: BTreeMap<u16, Vec<String>> = BTreeMap::new();
-                for e in &doc.errors {
-                    by_status
-                        .entry(e.status)
-                        .or_default()
-                        .push(format!("{} ({})", e.title, e.code));
-                }
-                for (status, titles) in by_status {
-                    needs_problem = true;
-                    responses.entry(status.to_string()).or_insert_with(|| {
-                        json!({
-                            "description": titles.join("; "),
-                            "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
-                        })
-                    });
-                }
-                operation.insert("responses".into(), Value::Object(responses));
-                if !doc.security.is_empty() {
-                    let requirements: Vec<Value> = doc
-                        .security
-                        .iter()
-                        .map(|s| json!({ s.as_str(): [] }))
-                        .collect();
-                    used_schemes.extend(doc.security.iter().cloned());
-                    operation.insert("security".into(), Value::Array(requirements));
-                }
-            }
-            None => {
-                let base = fallback_operation_id(route);
-                let mut id = base.clone();
-                let mut n = 2;
-                while !used_ids.insert(id.clone()) {
-                    id = format!("{base}_{n}");
-                    n += 1;
-                }
-                operation.insert("operationId".into(), json!(id));
-                operation.insert("x-steelwake-undocumented".into(), json!(true));
-                let parameters: Vec<Value> = crate::doc::template_params(&route.path)
-                    .into_iter()
-                    .map(|(name, _)| json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}}))
-                    .collect();
-                if !parameters.is_empty() {
-                    operation.insert("parameters".into(), Value::Array(parameters));
-                }
-                operation.insert("responses".into(), json!({"default": {"description": "Undocumented: the response shape is not declared."}}));
-            }
-        }
+        let operation = match &route.doc {
+            Some(doc) => documented_operation(doc, &mut usage),
+            None => undocumented_operation(route, &mut used_ids),
+        };
         paths
             .entry(route.path.clone())
             .or_default()
             .insert(route.method.to_ascii_lowercase(), Value::Object(operation));
     }
 
-    let mut schemas: Map<String, Value> = descriptor
-        .schemas
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    if needs_problem {
-        schemas.insert("Problem".into(), problem_schema());
-    }
-    let mut components = Map::new();
-    components.insert("schemas".into(), Value::Object(schemas));
-    let schemes: Map<String, Value> = options
-        .security_schemes
-        .iter()
-        .filter(|(name, _)| used_schemes.contains(*name))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    if !schemes.is_empty() {
-        components.insert("securitySchemes".into(), Value::Object(schemes));
-    }
+    let components = components(descriptor, options, &usage);
 
     let mut info = Map::new();
     info.insert("title".into(), json!(options.title));
@@ -266,10 +308,10 @@ pub fn generate(descriptor: &AppDescriptor, options: &OpenApiOptions) -> Value {
             Value::Array(options.servers.iter().map(|u| json!({"url": u})).collect()),
         );
     }
-    if !tags.is_empty() {
+    if !usage.tags.is_empty() {
         doc.insert(
             "tags".into(),
-            Value::Array(tags.iter().map(|t| json!({"name": t})).collect()),
+            Value::Array(usage.tags.iter().map(|t| json!({"name": t})).collect()),
         );
     }
     doc.insert(

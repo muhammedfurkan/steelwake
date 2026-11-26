@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fast checks before every commit: formatting, lints (warnings are errors) and, when documentation changed,
+# the Turkish/English structure and link checks. Install with `scripts/install-hooks.sh`.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+staged() { git diff --cached --name-only --diff-filter=ACMR | grep -E "$1" || true; }
+
+if [ -n "$(staged '\.rs$|(^|/)Cargo\.toml$|^clippy\.toml$')" ]; then
+  echo "pre-commit: cargo fmt --check"
+  cargo fmt --all -- --check
+  echo "pre-commit: cargo clippy"
+  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+fi
+
+if [ -n "$(staged '^docs/|^README\.md$')" ]; then
+  echo "pre-commit: documentation checks"
+  python3 scripts/check-docs-tr.py
+  python3 scripts/check-docs-links.py
+fi

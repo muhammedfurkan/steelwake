@@ -1,4 +1,4 @@
-//! OpenID Connect relying party (authorization-code flow) for Steelwake.
+//! `OpenID` Connect relying party (authorization-code flow) for Steelwake.
 //!
 //! What this crate *enforces* (each point has a test against a protocol double, see ADR 0020):
 //! * **State, nonce, PKCE and a browser binding.** `begin` creates a random `state`, `nonce` and PKCE verifier (S256 only)
@@ -16,7 +16,7 @@
 //! * **Bounded memory:** at most `max_pending` sign-ins in flight; a flood of `begin` calls gets `503`, not an out-of-memory.
 //!
 //! What it does **not** do: it returns the verified identity and nothing else. The access token and refresh token the
-//! provider sends are **dropped**, not stored or returned; there is no UserInfo call, no logout/session management, no
+//! provider sends are **dropped**, not stored or returned; there is no `UserInfo` call, no logout/session management, no
 //! dynamic client registration, no JWE (encrypted ID tokens), no `private_key_jwt`/`client_secret_jwt`, no back-channel
 //! logout. The application owns its own session after `complete` returns (issue it with `steelwake-auth`).
 //!
@@ -77,6 +77,57 @@ fn ct_eq(a: &str, b: &str) -> bool {
         .zip(y.iter())
         .fold(0u8, |acc, (p, q)| acc | (p ^ q))
         == 0
+}
+
+/// Parses the callback query into a map; a parameter that appears twice is ambiguous (parameter pollution), so it
+/// is refused instead of choosing one.
+fn parse_callback_params(query: &str) -> Result<HashMap<String, String>> {
+    let mut params: HashMap<String, String> = HashMap::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if params
+            .insert(key.into_owned(), value.into_owned())
+            .is_some()
+        {
+            return Err(error::state_invalid());
+        }
+    }
+    Ok(params)
+}
+
+/// Compares the binding cookie against the stored hash without early exit.
+fn check_binding(pending: &Pending, binding: &str) -> Result<()> {
+    let presented = sha256(binding);
+    if presented
+        .iter()
+        .zip(pending.binding_hash.iter())
+        .fold(0u8, |a, (p, q)| a | (p ^ q))
+        != 0
+    {
+        tracing::warn!(reason = "binding mismatch", "oidc callback refused");
+        return Err(error::state_invalid());
+    }
+    Ok(())
+}
+
+/// Refuses a callback in which the provider reported an error or identified itself as a different issuer.
+fn check_provider_response(params: &HashMap<String, String>, issuer: &str) -> Result<()> {
+    if let Some(provider_error) = params.get("error") {
+        let label: String = provider_error
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(40)
+            .collect();
+        tracing::warn!(provider_error = %label, "oidc provider reported an error");
+        return Err(error::provider_denied());
+    }
+    if let Some(iss) = params.get("iss") {
+        // RFC 9207: if the provider identifies itself in the response, it must be the issuer we started with.
+        if iss != issuer {
+            tracing::warn!(reason = "iss parameter mismatch", "oidc callback refused");
+            return Err(error::rejected());
+        }
+    }
+    Ok(())
 }
 
 fn now_unix() -> i64 {
@@ -508,54 +559,15 @@ impl Oidc {
         if query.len() > MAX_QUERY_BYTES || binding.len() > 256 {
             return Err(error::state_invalid());
         }
-        let mut params: HashMap<String, String> = HashMap::new();
-        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            // A parameter that appears twice is ambiguous (parameter pollution): refuse instead of choosing one.
-            if params
-                .insert(key.into_owned(), value.into_owned())
-                .is_some()
-            {
-                return Err(error::state_invalid());
-            }
-        }
+        let params = parse_callback_params(query)?;
         let state = params.get("state").ok_or_else(error::state_invalid)?;
-        let pending = self
-            .inner
-            .pending
-            .lock()
-            .map_err(|_| error::provider_failure())?
-            .remove(state.as_str())
-            .ok_or_else(error::state_invalid)?;
+        let pending = self.take_pending(state)?;
         let config = &self.inner.config;
         if pending.created.elapsed() >= Duration::from_secs(config.pending_ttl_secs) {
             return Err(error::state_invalid());
         }
-        let presented = sha256(binding);
-        if presented
-            .iter()
-            .zip(pending.binding_hash.iter())
-            .fold(0u8, |a, (p, q)| a | (p ^ q))
-            != 0
-        {
-            tracing::warn!(reason = "binding mismatch", "oidc callback refused");
-            return Err(error::state_invalid());
-        }
-        if let Some(provider_error) = params.get("error") {
-            let label: String = provider_error
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .take(40)
-                .collect();
-            tracing::warn!(provider_error = %label, "oidc provider reported an error");
-            return Err(error::provider_denied());
-        }
-        if let Some(iss) = params.get("iss") {
-            // RFC 9207: if the provider identifies itself in the response, it must be the issuer we started with.
-            if iss != &config.issuer {
-                tracing::warn!(reason = "iss parameter mismatch", "oidc callback refused");
-                return Err(error::rejected());
-            }
-        }
+        check_binding(&pending, binding)?;
+        check_provider_response(&params, &config.issuer)?;
         let code = params
             .get("code")
             .filter(|c| !c.is_empty() && c.len() <= 2048)
@@ -564,6 +576,16 @@ impl Oidc {
         let document = self.discovery().await?;
         let id_token = self.exchange(&document, code, &pending.verifier).await?;
         self.validate(&document, &id_token, &pending.nonce).await
+    }
+
+    /// Removes and returns the pending sign-in for `state`; the state can never be used a second time.
+    fn take_pending(&self, state: &str) -> Result<Pending> {
+        self.inner
+            .pending
+            .lock()
+            .map_err(|_| error::provider_failure())?
+            .remove(state)
+            .ok_or_else(error::state_invalid)
     }
 
     async fn exchange(&self, document: &Discovery, code: &str, verifier: &str) -> Result<String> {

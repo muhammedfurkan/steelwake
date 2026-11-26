@@ -17,7 +17,7 @@ use crate::error::{AppError, Result};
 #[derive(Debug)]
 pub struct Response {
     inner: http::Response<HttpBody>,
-    error: Option<Box<AppError>>,
+    error: Option<AppError>,
 }
 
 impl Response {
@@ -49,6 +49,10 @@ impl Response {
     /// Serialises `value` eagerly into a `200 OK` `application/json` response.
     ///
     /// Serialisation failure is an internal error (`500`), not a panic.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `500` internal error if `value` cannot be serialised to JSON.
     pub fn json<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
         let bytes = serde_json::to_vec(value).map_err(|err| {
             AppError::internal(err).with_detail("The response could not be serialised.")
@@ -103,12 +107,12 @@ impl Response {
 
     pub(crate) fn from_error(error: AppError) -> Self {
         let mut res = Self::empty(error.status());
-        res.error = Some(Box::new(error));
+        res.error = Some(error);
         res
     }
 
     pub(crate) fn take_error(&mut self) -> Option<AppError> {
-        self.error.take().map(|boxed| *boxed)
+        self.error.take()
     }
 
     pub(crate) fn parts_mut(&mut self) -> &mut http::Response<HttpBody> {

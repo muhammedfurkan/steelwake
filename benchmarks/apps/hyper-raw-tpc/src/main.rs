@@ -1,6 +1,10 @@
 //! The same hand-routed hyper 1.x service as `hyper-raw`, but served thread-per-core: one single-threaded Tokio runtime
 //! per worker, connections dealt round-robin by one acceptor, no work stealing. The floor for a thread-per-core server.
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;

@@ -279,6 +279,8 @@ fn hello() -> Email {
 
 #[test]
 fn configuration_is_validated_and_secrets_are_redacted() {
+    type Mutation = Box<dyn Fn(&mut EmailConfig)>;
+
     let ok = || {
         EmailConfig::new(
             "smtp.example.com",
@@ -296,7 +298,6 @@ fn configuration_is_validated_and_secrets_are_redacted() {
     );
     assert!(debug.contains("REDACTED"));
 
-    type Mutation = Box<dyn Fn(&mut EmailConfig)>;
     let cases: Vec<(&str, Mutation)> = vec![
         ("email.host", Box::new(|c| c.host = String::new())),
         ("email.host", Box::new(|c| c.host = "bad host".into())),

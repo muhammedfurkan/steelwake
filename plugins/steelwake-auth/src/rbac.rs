@@ -8,7 +8,7 @@ use crate::jwt::JwtVerifier;
 use crate::principal::Principal;
 use crate::{CHALLENGE, CHALLENGE_INVALID_REQUEST, CHALLENGE_INVALID_TOKEN};
 
-/// What a route demands of the caller. Every listed condition must hold (they are ANDed); an empty
+/// What a route demands of the caller. Every listed condition must hold (they are `AND`ed); an empty
 /// `Access` means "any authenticated caller".
 ///
 /// ```

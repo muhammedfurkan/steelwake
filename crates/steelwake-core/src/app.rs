@@ -84,7 +84,7 @@ impl App {
         }
     }
 
-    /// Serves the generated OpenAPI document at `GET path`, built once from the frozen descriptor.
+    /// Serves the generated `OpenAPI` document at `GET path`, built once from the frozen descriptor.
     ///
     /// **Disabled when `ServerConfig::production` is true** unless `allow_in_production` is set:
     /// the route is then simply not registered (a request gets the normal 404).
@@ -111,6 +111,11 @@ impl App {
     ///
     /// Fails immediately on an invalid pattern or a duplicate method/path. Ambiguity between
     /// different patterns, and collisions with module routes, are reported by [`App::build`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error with code `INVALID_ROUTE_PATH` if `path` is not a valid route pattern,
+    /// or `DUPLICATE_ROUTE` if the same method and path pair was already registered in the root scope.
     #[track_caller]
     pub fn route<H, T>(&mut self, method: Method, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -129,6 +134,10 @@ impl App {
     }
 
     /// Registers a `GET` handler (also answers `HEAD` unless `HEAD` is registered).
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn get<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -139,6 +148,10 @@ impl App {
     }
 
     /// Registers a `POST` handler.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn post<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -149,6 +162,10 @@ impl App {
     }
 
     /// Registers a `PUT` handler.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn put<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -159,6 +176,10 @@ impl App {
     }
 
     /// Registers a `PATCH` handler.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn patch<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -169,6 +190,10 @@ impl App {
     }
 
     /// Registers a `DELETE` handler.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn delete<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -179,6 +204,10 @@ impl App {
     }
 
     /// Registers an explicit `HEAD` handler, overriding the `GET` fallback.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn head<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -189,6 +218,10 @@ impl App {
     }
 
     /// Registers an explicit `OPTIONS` handler, overriding automatic `OPTIONS`.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::route`]: an invalid pattern or a method and path pair that is already registered.
     #[track_caller]
     pub fn options<H, T>(&mut self, path: &str, handler: H) -> Result<&mut Self>
     where
@@ -211,6 +244,10 @@ impl App {
     /// Registers a root-scope singleton, retrievable as `Service<T>`/`State<T>` anywhere.
     ///
     /// Registering the same type twice is an error; nothing is silently replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `DUPLICATE_PROVIDER` error if a provider of type `T` is already registered in the root scope.
     #[track_caller]
     pub fn provide<T: Any + Send + Sync>(&mut self, value: T) -> Result<&mut Self> {
         self.claim_provider(TypeId::of::<T>(), std::any::type_name::<T>())?;
@@ -219,6 +256,10 @@ impl App {
     }
 
     /// Like [`App::provide`], for a value that is already shared (for example with a test).
+    ///
+    /// # Errors
+    ///
+    /// Returns a `DUPLICATE_PROVIDER` error if a provider of type `T` is already registered in the root scope.
     #[track_caller]
     pub fn provide_arc<T: Any + Send + Sync>(&mut self, value: Arc<T>) -> Result<&mut Self> {
         self.claim_provider(TypeId::of::<T>(), std::any::type_name::<T>())?;
@@ -227,6 +268,10 @@ impl App {
     }
 
     /// Registers a root-scope singleton built by an async factory; its arguments declare its dependencies.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `DUPLICATE_PROVIDER` error if a provider of type `T` is already registered in the root scope.
     #[track_caller]
     pub fn provide_with<A, T, F>(&mut self, factory: F) -> Result<&mut Self>
     where
@@ -361,6 +406,11 @@ impl App {
     ///
     /// Declaration problems in the registered item (bad name or prefix, duplicate module) are
     /// returned here; graph problems (missing providers, conflicts, cycles) at build.
+    ///
+    /// # Errors
+    ///
+    /// Returns the summarised declaration errors of the registered item, such as an invalid module name
+    /// or prefix or a duplicate module name under the same parent.
     pub fn register(&mut self, item: impl Registration) -> Result<&mut Self> {
         item.register_into(&mut RegistrationTarget {
             def: &mut self.root,
@@ -376,6 +426,12 @@ impl App {
     /// Validates everything and returns the descriptor graph. No provider factory runs, nothing
     /// is bound; safe to call on untrusted projects as far as *this* call goes (user `main`
     /// code that builds the `App` is still user code).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration fails validation (`INVALID_CONFIG`), the module and provider
+    /// graph is invalid (missing or conflicting providers, cycles, bad exports and so on), or the route
+    /// table is invalid (bad patterns, duplicates, ambiguity, invalid route documentation).
     pub fn describe(self) -> Result<AppDescriptor> {
         self.config.validate()?;
         let plan = plan(self.root)?;
@@ -393,6 +449,12 @@ impl App {
     ///
     /// Nothing is bound. If a factory fails, already-initialised providers are shut down in
     /// reverse order and the error is returned. Dropping this future mid-way rolls back too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration fails validation, the module and provider graph or the route
+    /// table is invalid, or a provider factory fails (`PROVIDER_INIT_FAILED`). Route problems are reported
+    /// before any factory runs.
     pub async fn build(self) -> Result<RunningApp> {
         self.config.validate()?;
         let config = Arc::new(self.config);

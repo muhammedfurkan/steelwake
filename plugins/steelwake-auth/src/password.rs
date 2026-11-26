@@ -1,4 +1,4 @@
-//! Argon2id password hashing with safe limits. No custom crypto: the `argon2` crate (RustCrypto) does the work.
+//! Argon2id password hashing with safe limits. No custom crypto: the `argon2` crate (`RustCrypto`) does the work.
 //!
 //! * PHC-format hashes with a random 16-byte salt per password.
 //! * Memory/time/parallelism are validated (OWASP floor: 19 MiB, 2 passes, 1 lane) and capped.

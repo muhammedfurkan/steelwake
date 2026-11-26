@@ -326,7 +326,11 @@ impl Realtime {
     /// Validates `config`.
     ///
     /// # Errors
-    /// `SWK-E004`.
+    /// `SWK-E004` when the configuration fails [`RealtimeConfig::validate`].
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "public constructor: callers hand over the config they built, and a reference would break them"
+    )]
     pub fn new(config: RealtimeConfig) -> Result<Self> {
         config.validate()?;
         Ok(Self {

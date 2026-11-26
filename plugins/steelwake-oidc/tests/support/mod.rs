@@ -1,4 +1,4 @@
-//! An in-process OpenID Connect provider double: discovery, JWKS and a token endpoint that enforces PKCE, single-use codes,
+//! An in-process `OpenID` Connect provider double: discovery, JWKS and a token endpoint that enforces PKCE, single-use codes,
 //! redirect-URI equality and client authentication, so that the relying party is exercised against protocol behaviour and not
 //! against mocks of its own functions. It is **not** a real provider.
 

@@ -55,7 +55,7 @@ fn obs(log: &Log, name: &'static str) -> impl Fn(&ResponseObservation) + Send + 
     move |o| {
         log.lock()
             .unwrap()
-            .push(format!("{name} {}", o.status.map_or(0, |s| s.as_u16())))
+            .push(format!("{name} {}", o.status.map_or(0, |s| s.as_u16())));
     }
 }
 

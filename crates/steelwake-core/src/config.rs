@@ -31,7 +31,7 @@ pub struct ServerConfig {
     /// Time allowed for in-flight work to drain at shutdown before it is cancelled (default 30 s).
     pub shutdown_deadline: Duration,
     /// How long a write to a peer may make no progress before the connection is dropped (default 30 s). It frees
-    /// the resources a client that stopped reading would otherwise pin (streamed bodies, WebSockets, cap slots).
+    /// the resources a client that stopped reading would otherwise pin (streamed bodies, `WebSockets`, cap slots).
     pub write_stall_timeout: Duration,
     /// Maximum concurrently executing requests; excess requests get `503` (default 1024).
     pub max_in_flight: usize,
@@ -41,7 +41,7 @@ pub struct ServerConfig {
     pub catch_panics: bool,
     /// Development-only: include the internal cause chain in problem bodies (default false).
     pub expose_error_causes: bool,
-    /// Production profile (default false). Development conveniences such as the OpenAPI endpoint
+    /// Production profile (default false). Development conveniences such as the `OpenAPI` endpoint
     /// are off in production unless explicitly allowed.
     pub production: bool,
 }
@@ -67,6 +67,11 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     /// Checks every limit; called by `App::build` so bad values fail before listen.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `INVALID_CONFIG` error naming the first limit that is invalid: a zero body, JSON,
+    /// in-flight or connection limit, a header limit below the minimum, or a zero timeout or deadline.
     pub fn validate(&self) -> Result<(), AppError> {
         let bad = |what: &'static str| {
             Err(AppError::from_code(
@@ -174,6 +179,10 @@ impl Default for ServerSettings {
 
 impl ServerSettings {
     /// Builds and validates the runtime [`ServerConfig`]; a bad value is a `SWK-E004` startup error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `INVALID_CONFIG` error if the converted configuration fails [`ServerConfig::validate`].
     pub fn into_config(self) -> Result<ServerConfig, AppError> {
         let config = ServerConfig {
             max_body_bytes: self.max_body_bytes,

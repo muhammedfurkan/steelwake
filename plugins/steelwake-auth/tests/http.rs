@@ -693,6 +693,8 @@ async fn cors_headers_on_actual_responses() {
 
 #[tokio::test]
 async fn cors_wildcard_is_only_for_credential_free_apis() {
+    type Tweak = Box<dyn Fn(&mut CorsConfig)>;
+
     let client = cors_client(CorsConfig {
         allowed_origins: vec!["*".into()],
         ..allowing(&[])
@@ -711,7 +713,6 @@ async fn cors_wildcard_is_only_for_credential_free_apis() {
             .is_none()
     );
 
-    type Tweak = Box<dyn Fn(&mut CorsConfig)>;
     let cases: Vec<(&str, Tweak)> = vec![
         (
             "cors.allow_credentials",
@@ -836,6 +837,10 @@ async fn resolve(client: &TestClient, peer: &str, headers: &[(&str, &str)]) -> S
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scenario sweeping trusted and untrusted peers against a single running app"
+)]
 async fn forwarded_headers_are_believed_only_from_trusted_proxies_and_stripped_otherwise() {
     let client = proxy_client(&["10.0.0.0/8", "192.168.1.1", "2001:db8::/32"]).await;
 
@@ -1263,6 +1268,10 @@ async fn csrf_blocks_cross_site_unsafe_requests_that_carry_cookies() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scenario sweeping a request matrix (method x Fetch Metadata headers) against a single running app"
+)]
 async fn csrf_honours_fetch_metadata_and_leaves_safe_methods_and_token_clients_alone() {
     let client = csrf_client(CsrfConfig::default()).await;
     let post = |headers: &[(&str, &str)], cookie: bool| {

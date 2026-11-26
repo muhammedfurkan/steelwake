@@ -181,12 +181,12 @@ enum MakeCmd {
 
 #[derive(Subcommand)]
 enum GenerateCmd {
-    /// The OpenAPI 3.1 document (stdout, or a generated file with --out).
+    /// The `OpenAPI` 3.1 document (stdout, or a generated file with --out).
     Openapi {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// A TypeScript client from the OpenAPI document (default `sdk/client.ts`).
+    /// A TypeScript client from the `OpenAPI` document (default `sdk/client.ts`).
     Typescript {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -246,123 +246,21 @@ async fn execute(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
             steelwake_path,
             dir,
             force,
-        } => {
-            let template = match template {
-                TemplateArg::Minimal => Template::Minimal,
-                TemplateArg::Modular => Template::Modular,
-            };
-            let data = cmd_new(
-                project_name,
-                template,
-                steelwake_path.as_deref(),
-                dir.as_deref(),
-                *force,
-                cli.dry_run,
-            )?;
-            let human = format!(
-                "{} {} ({} files){}",
-                if cli.dry_run {
-                    "would create"
-                } else {
-                    "created"
-                },
-                data["project"].as_str().unwrap_or(""),
-                data["files"].as_array().map_or(0, Vec::len),
-                if cli.dry_run {
-                    "\n".to_owned() + &list(&data["files"])
-                } else {
-                    String::new()
-                }
-            );
-            Ok(out.success(name, &data, &human))
-        }
+        } => run_new(
+            cli,
+            out,
+            project_name,
+            *template,
+            steelwake_path.as_deref(),
+            dir.as_deref(),
+            *force,
+        ),
         Cmd::Make {
             what: MakeCmd::Module { name: module },
-        } => {
-            let project = project::locate(&cli.project)?;
-            let plan = make::plan_module(&project.root, module)?;
-            if !cli.dry_run {
-                make::apply(&project.root, &plan)?;
-            }
-            let data = json!({"created": plan.module_path, "edited": plan.registry_path, "added": plan.added, "dry_run": cli.dry_run});
-            let human = format!(
-                "{} {}\n{} {}\n  + {}\n  + {}",
-                if cli.dry_run {
-                    "would create"
-                } else {
-                    "created"
-                },
-                plan.module_path,
-                if cli.dry_run { "would edit" } else { "edited" },
-                plan.registry_path,
-                plan.added[0],
-                plan.added[1]
-            );
-            Ok(out.success(name, &data, &human))
-        }
-        Cmd::Routes => {
-            let project = project::locate(&cli.project)?;
-            let data = project.run_app_json(&["routes"])?;
-            let mut human = String::new();
-            for route in data["routes"].as_array().into_iter().flatten() {
-                human.push_str(&format!(
-                    "{:<7} {:<40} {}\n",
-                    route["method"].as_str().unwrap_or(""),
-                    route["path"].as_str().unwrap_or(""),
-                    route["operation_id"].as_str().unwrap_or("-")
-                ));
-            }
-            Ok(out.success(name, &data, human.trim_end()))
-        }
-        Cmd::Modules => {
-            let project = project::locate(&cli.project)?;
-            let descriptor = project.run_app_json(&["describe"])?;
-            let data = json!({"modules": descriptor["modules"]});
-            let human: Vec<String> = descriptor["modules"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|m| {
-                    format!(
-                        "{:<20} prefix={}",
-                        m["id"].as_str().unwrap_or(""),
-                        m["prefix"].as_str().unwrap_or("")
-                    )
-                })
-                .collect();
-            Ok(out.success(name, &data, &human.join("\n")))
-        }
-        Cmd::Manifest { what } => {
-            let project = project::locate(&cli.project)?;
-            match what {
-                ManifestCmd::Generate { trust } => {
-                    let data = agent::generate(&project, *trust, cli.dry_run)?;
-                    let human = format!(
-                        "{} {} (revision {}, {} routes, {} warnings)",
-                        data["outcome"].as_str().unwrap_or(""),
-                        agent::MANIFEST_PATH,
-                        data["revision"].as_str().unwrap_or("-"),
-                        data["routes"],
-                        data["warnings"]
-                    );
-                    Ok(out.success(name, &data, &human))
-                }
-                ManifestCmd::Check { trust } => {
-                    let data = agent::check(&project, *trust)?;
-                    Ok(out.success(name, &data, "the manifest is fresh"))
-                }
-                ManifestCmd::Show {
-                    section,
-                    limit,
-                    cursor,
-                } => {
-                    let data =
-                        agent::show(&project.root, section.as_deref(), *limit, cursor.as_deref())?;
-                    let human = serde_json::to_string_pretty(&data).unwrap_or_default();
-                    Ok(out.success(name, &data, &human))
-                }
-            }
-        }
+        } => run_make_module(cli, out, module),
+        Cmd::Routes => run_routes(cli, out),
+        Cmd::Modules => run_modules(cli, out),
+        Cmd::Manifest { what } => run_manifest(cli, out, what),
         Cmd::Mcp {
             what:
                 McpCmd::Serve {
@@ -370,101 +268,14 @@ async fn execute(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
                     allow_exec,
                     exec_timeout_secs,
                 },
-        } => {
-            // stdout belongs to the protocol: failures here go to stderr only.
-            let project = match project::locate(&cli.project) {
-                Ok(project) => project,
-                Err(error) => {
-                    eprintln!("error[{}]: {}", error.code, error.message);
-                    return Ok(ExitCode::from(error.exit));
-                }
-            };
-            Ok(mcp::serve(mcp::Options {
-                root: project.root,
-                project_name: project.name,
-                allow_write: *allow_write,
-                allow_exec: *allow_exec,
-                exec_timeout: std::time::Duration::from_secs((*exec_timeout_secs).clamp(1, 3600)),
-            })
-            .await)
-        }
+        } => Ok(run_mcp(cli, *allow_write, *allow_exec, *exec_timeout_secs).await),
         Cmd::Check => {
             let project = project::locate(&cli.project)?;
             let data = project.run_app_json(&["check"])?;
             Ok(out.success(name, &data, "the declared app is valid"))
         }
-        Cmd::Doctor { no_build } => {
-            let project = project::locate(&cli.project)?;
-            let checks = doctor::run(&project, *no_build);
-            let failed = checks.iter().filter(|c| c["status"] == "fail").count();
-            let human: Vec<String> = checks
-                .iter()
-                .map(|c| {
-                    format!(
-                        "{:<5} {:<18} {}",
-                        c["status"].as_str().unwrap_or(""),
-                        c["name"].as_str().unwrap_or(""),
-                        c["message"].as_str().unwrap_or("")
-                    )
-                })
-                .collect();
-            let data = json!({"checks": checks, "failed": failed});
-            if failed > 0 {
-                if out.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(
-                            &json!({"ok": false, "command": name, "data": data})
-                        )
-                        .unwrap_or_default()
-                    );
-                } else {
-                    println!("{}", human.join("\n"));
-                }
-                eprintln!("error[SWKC-050]: {failed} check(s) failed");
-                return Ok(ExitCode::from(3));
-            }
-            Ok(out.success(name, &data, &human.join("\n")))
-        }
-        Cmd::Generate { what } => {
-            let project = project::locate(&cli.project)?;
-            let document = project.run_app_json(&["openapi"])?;
-            match what {
-                GenerateCmd::Openapi { out: target } => match target {
-                    None => Ok(out.success(
-                        name,
-                        &document,
-                        &steelwake::openapi::to_pretty_json(&document),
-                    )),
-                    Some(rel) => {
-                        let outcome = write_generated(
-                            &project.root,
-                            rel,
-                            &steelwake::openapi::to_pretty_json(&document),
-                            cli.dry_run,
-                        )?;
-                        Ok(out.success(
-                            name,
-                            &json!({"file": rel, "outcome": outcome, "dry_run": cli.dry_run}),
-                            &format!("{outcome}: {}", rel.display()),
-                        ))
-                    }
-                },
-                GenerateCmd::Typescript { out: target } => {
-                    let rel = target
-                        .clone()
-                        .unwrap_or_else(|| PathBuf::from("sdk/client.ts"));
-                    let client = steelwake::sdk::typescript(&document)
-                        .map_err(|m| CliError::validation("SWKC-060", m))?;
-                    for warning in &client.warnings {
-                        out.note(&format!("warning: {warning}"));
-                    }
-                    let outcome = write_generated(&project.root, &rel, &client.code, cli.dry_run)?;
-                    let data = json!({"file": rel, "outcome": outcome, "warnings": client.warnings, "dry_run": cli.dry_run});
-                    Ok(out.success(name, &data, &format!("{outcome}: {}", rel.display())))
-                }
-            }
-        }
+        Cmd::Doctor { no_build } => run_doctor(cli, out, *no_build),
+        Cmd::Generate { what } => run_generate(cli, out, what),
         Cmd::Dev { port, cargo_args } => {
             let project = project::locate(&cli.project)?;
             dev::run(project, *port, cargo_args.clone(), out).await?;
@@ -472,6 +283,232 @@ async fn execute(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
         }
         Cmd::Build { cargo_args } => cargo_passthrough("build", cli, cargo_args, out),
         Cmd::Test { cargo_args } => cargo_passthrough("test", cli, cargo_args, out),
+    }
+}
+
+fn run_new(
+    cli: &Cli,
+    out: Out,
+    project_name: &str,
+    template: TemplateArg,
+    steelwake_path: Option<&Path>,
+    dir: Option<&Path>,
+    force: bool,
+) -> Result<ExitCode, CliError> {
+    let template = match template {
+        TemplateArg::Minimal => Template::Minimal,
+        TemplateArg::Modular => Template::Modular,
+    };
+    let data = cmd_new(
+        project_name,
+        template,
+        steelwake_path,
+        dir,
+        force,
+        cli.dry_run,
+    )?;
+    let human = format!(
+        "{} {} ({} files){}",
+        if cli.dry_run {
+            "would create"
+        } else {
+            "created"
+        },
+        data["project"].as_str().unwrap_or(""),
+        data["files"].as_array().map_or(0, Vec::len),
+        if cli.dry_run {
+            "\n".to_owned() + &list(&data["files"])
+        } else {
+            String::new()
+        }
+    );
+    Ok(out.success(command_name(&cli.command), &data, &human))
+}
+
+fn run_make_module(cli: &Cli, out: Out, module: &str) -> Result<ExitCode, CliError> {
+    let project = project::locate(&cli.project)?;
+    let plan = make::plan_module(&project.root, module)?;
+    if !cli.dry_run {
+        make::apply(&project.root, &plan)?;
+    }
+    let data = json!({"created": plan.module_path, "edited": plan.registry_path, "added": plan.added, "dry_run": cli.dry_run});
+    let human = format!(
+        "{} {}\n{} {}\n  + {}\n  + {}",
+        if cli.dry_run {
+            "would create"
+        } else {
+            "created"
+        },
+        plan.module_path,
+        if cli.dry_run { "would edit" } else { "edited" },
+        plan.registry_path,
+        plan.added[0],
+        plan.added[1]
+    );
+    Ok(out.success(command_name(&cli.command), &data, &human))
+}
+
+fn run_routes(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
+    let project = project::locate(&cli.project)?;
+    let data = project.run_app_json(&["routes"])?;
+    let mut human = String::new();
+    for route in data["routes"].as_array().into_iter().flatten() {
+        human.push_str(&format!(
+            "{:<7} {:<40} {}\n",
+            route["method"].as_str().unwrap_or(""),
+            route["path"].as_str().unwrap_or(""),
+            route["operation_id"].as_str().unwrap_or("-")
+        ));
+    }
+    Ok(out.success(command_name(&cli.command), &data, human.trim_end()))
+}
+
+fn run_modules(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
+    let project = project::locate(&cli.project)?;
+    let descriptor = project.run_app_json(&["describe"])?;
+    let data = json!({"modules": descriptor["modules"]});
+    let human: Vec<String> = descriptor["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            format!(
+                "{:<20} prefix={}",
+                m["id"].as_str().unwrap_or(""),
+                m["prefix"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    Ok(out.success(command_name(&cli.command), &data, &human.join("\n")))
+}
+
+fn run_manifest(cli: &Cli, out: Out, what: &ManifestCmd) -> Result<ExitCode, CliError> {
+    let name = command_name(&cli.command);
+    let project = project::locate(&cli.project)?;
+    match what {
+        ManifestCmd::Generate { trust } => {
+            let data = agent::generate(&project, *trust, cli.dry_run)?;
+            let human = format!(
+                "{} {} (revision {}, {} routes, {} warnings)",
+                data["outcome"].as_str().unwrap_or(""),
+                agent::MANIFEST_PATH,
+                data["revision"].as_str().unwrap_or("-"),
+                data["routes"],
+                data["warnings"]
+            );
+            Ok(out.success(name, &data, &human))
+        }
+        ManifestCmd::Check { trust } => {
+            let data = agent::check(&project, *trust)?;
+            Ok(out.success(name, &data, "the manifest is fresh"))
+        }
+        ManifestCmd::Show {
+            section,
+            limit,
+            cursor,
+        } => {
+            let data = agent::show(&project.root, section.as_deref(), *limit, cursor.as_deref())?;
+            let human = serde_json::to_string_pretty(&data).unwrap_or_default();
+            Ok(out.success(name, &data, &human))
+        }
+    }
+}
+
+async fn run_mcp(
+    cli: &Cli,
+    allow_write: bool,
+    allow_exec: bool,
+    exec_timeout_secs: u64,
+) -> ExitCode {
+    // stdout belongs to the protocol: failures here go to stderr only.
+    let project = match project::locate(&cli.project) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("error[{}]: {}", error.code, error.message);
+            return ExitCode::from(error.exit);
+        }
+    };
+    mcp::serve(mcp::Options {
+        root: project.root,
+        project_name: project.name,
+        allow_write,
+        allow_exec,
+        exec_timeout: std::time::Duration::from_secs(exec_timeout_secs.clamp(1, 3600)),
+    })
+    .await
+}
+
+fn run_doctor(cli: &Cli, out: Out, no_build: bool) -> Result<ExitCode, CliError> {
+    let name = command_name(&cli.command);
+    let project = project::locate(&cli.project)?;
+    let checks = doctor::run(&project, no_build);
+    let failed = checks.iter().filter(|c| c["status"] == "fail").count();
+    let human: Vec<String> = checks
+        .iter()
+        .map(|c| {
+            format!(
+                "{:<5} {:<18} {}",
+                c["status"].as_str().unwrap_or(""),
+                c["name"].as_str().unwrap_or(""),
+                c["message"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let data = json!({"checks": checks, "failed": failed});
+    if failed > 0 {
+        if out.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"ok": false, "command": name, "data": data}))
+                    .unwrap_or_default()
+            );
+        } else {
+            println!("{}", human.join("\n"));
+        }
+        eprintln!("error[SWKC-050]: {failed} check(s) failed");
+        return Ok(ExitCode::from(3));
+    }
+    Ok(out.success(name, &data, &human.join("\n")))
+}
+
+fn run_generate(cli: &Cli, out: Out, what: &GenerateCmd) -> Result<ExitCode, CliError> {
+    let name = command_name(&cli.command);
+    let project = project::locate(&cli.project)?;
+    let document = project.run_app_json(&["openapi"])?;
+    match what {
+        GenerateCmd::Openapi { out: target } => match target {
+            None => Ok(out.success(
+                name,
+                &document,
+                &steelwake::openapi::to_pretty_json(&document),
+            )),
+            Some(rel) => {
+                let outcome = write_generated(
+                    &project.root,
+                    rel,
+                    &steelwake::openapi::to_pretty_json(&document),
+                    cli.dry_run,
+                )?;
+                Ok(out.success(
+                    name,
+                    &json!({"file": rel, "outcome": outcome, "dry_run": cli.dry_run}),
+                    &format!("{outcome}: {}", rel.display()),
+                ))
+            }
+        },
+        GenerateCmd::Typescript { out: target } => {
+            let rel = target
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("sdk/client.ts"));
+            let client = steelwake::sdk::typescript(&document)
+                .map_err(|m| CliError::validation("SWKC-060", m))?;
+            for warning in &client.warnings {
+                out.note(&format!("warning: {warning}"));
+            }
+            let outcome = write_generated(&project.root, &rel, &client.code, cli.dry_run)?;
+            let data = json!({"file": rel, "outcome": outcome, "warnings": client.warnings, "dry_run": cli.dry_run});
+            Ok(out.success(name, &data, &format!("{outcome}: {}", rel.display())))
+        }
     }
 }
 

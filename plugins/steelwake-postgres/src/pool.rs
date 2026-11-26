@@ -22,7 +22,7 @@ pub struct PoolStats {
     pub max: u32,
 }
 
-/// A SQLx PostgreSQL pool with bounded timeouts.
+/// A `SQLx` `PostgreSQL` pool with bounded timeouts.
 #[derive(Debug, Clone)]
 pub struct Postgres {
     pool: PgPool,

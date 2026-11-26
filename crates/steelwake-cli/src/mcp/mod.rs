@@ -182,7 +182,7 @@ async fn handle(state: &Arc<State>, tx: &mpsc::Sender<String>, bytes: &[u8]) {
     match proto::parse(bytes) {
         Incoming::Invalid { id, error } => send(tx, &proto::error_response(&id, &error)).await,
         Incoming::ClientResponse => {
-            log("ignored a JSON-RPC response from the client (not allowed on stdio)")
+            log("ignored a JSON-RPC response from the client (not allowed on stdio)");
         }
         Incoming::Notification { method, params } => {
             if method == "notifications/cancelled" {

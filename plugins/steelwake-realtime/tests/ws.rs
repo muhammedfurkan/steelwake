@@ -509,8 +509,7 @@ async fn a_responsive_client_survives_many_heartbeats() {
     let deadline = std::time::Instant::now() + Duration::from_millis(1500);
     while std::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(200), client.next()).await {
-            Err(_) => {}
-            Ok(Some(Ok(Wire::Ping(_)))) => {}
+            Err(_) | Ok(Some(Ok(Wire::Ping(_)))) => {}
             Ok(other) => panic!("unexpected: {other:?}"),
         }
     }

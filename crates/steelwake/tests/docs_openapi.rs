@@ -1,4 +1,4 @@
-//! Route documentation, OpenAPI generation edge cases, SDK generator safety and compatibility checks.
+//! Route documentation, `OpenAPI` generation edge cases, SDK generator safety and compatibility checks.
 
 #![allow(missing_docs, dead_code, unreachable_pub)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: failing loudly is the point
@@ -331,11 +331,12 @@ fn generated_files_never_overwrite_hand_written_ones() {
 }
 
 fn spec(properties: Value, required: Value, extra: Value) -> Value {
-    let mut schema = json!({"type": "object", "properties": properties, "required": required});
-    schema
-        .as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().cloned().unwrap_or_default());
+    let mut schema = json!({"type": "object", "properties": null, "required": null});
+    schema["properties"] = properties;
+    schema["required"] = required;
+    if let Value::Object(extra) = extra {
+        schema.as_object_mut().unwrap().extend(extra);
+    }
     json!({
         "paths": {"/things": {"post": {
             "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Thing"}}}},

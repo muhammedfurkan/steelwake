@@ -194,7 +194,8 @@ impl CorsLayer {
     /// Validates `config` and builds the layer.
     ///
     /// # Errors
-    /// `SWK-E004`.
+    /// `SWK-E004` when the configuration fails [`CorsConfig::validate`], or when the allowed methods or the
+    /// exposed headers cannot be rendered as header values.
     pub fn new(config: CorsConfig) -> Result<Self> {
         config.validate()?;
         let methods: Vec<Method> = config
@@ -229,7 +230,7 @@ impl CorsLayer {
                 any: config.allowed_origins.iter().any(|o| o == "*"),
                 origins: config
                     .allowed_origins
-                    .iter()
+                    .into_iter()
                     .map(|o| o.to_ascii_lowercase())
                     .collect(),
                 credentials: config.allow_credentials,
@@ -237,7 +238,7 @@ impl CorsLayer {
                 methods_header,
                 headers: config
                     .allowed_headers
-                    .iter()
+                    .into_iter()
                     .map(|h| h.to_ascii_lowercase())
                     .collect(),
                 expose,

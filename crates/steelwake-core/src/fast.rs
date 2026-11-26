@@ -10,7 +10,6 @@
 
 use std::convert::Infallible;
 use std::future::Future;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -23,19 +22,19 @@ use hyper::body::Incoming;
 use pin_project_lite::pin_project;
 
 use crate::body::HttpBody;
-use crate::context::{Context, PeerAddr, RequestHead};
+use crate::context::{Context, RequestHead};
 use crate::error::AppError;
 use crate::request_id;
 use crate::response::{IntoResponse, Response};
 use crate::service::{AppService, Guard, Guarded, Lookup, complete, lookup, render};
-use crate::signals::Shutdown;
+use crate::signals::ConnInfo;
 
 /// What every request of one connection shares. One `Arc` of it is cloned per request, and no other connection
 /// touches that reference count.
 pub(crate) struct ConnShared {
     pub(crate) app: AppService,
-    pub(crate) peer: SocketAddr,
-    pub(crate) signals: Shutdown,
+    /// The TCP peer and the shutdown signals, made visible to handlers through the request extensions.
+    pub(crate) conn: Arc<ConnInfo>,
 }
 
 /// The Hyper service of one connection.
@@ -80,10 +79,7 @@ impl hyper::service::Service<http::Request<Incoming>> for ConnService {
     type Error = Infallible;
     type Future = CallFuture;
 
-    fn call(&self, mut request: http::Request<Incoming>) -> CallFuture {
-        // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
-        request.extensions_mut().insert(PeerAddr(self.0.peer));
-        request.extensions_mut().insert(self.0.signals.clone());
+    fn call(&self, request: http::Request<Incoming>) -> CallFuture {
         self.dispatch(request)
     }
 }
@@ -92,7 +88,7 @@ impl ConnService {
     fn dispatch(&self, request: http::Request<Incoming>) -> CallFuture {
         let shared = &self.0;
         let inner = &*shared.app.inner;
-        let (parts, body) = request.into_parts();
+        let (mut parts, body) = request.into_parts();
         let config = &inner.config;
 
         // The conditions under which the general pipeline would add anything to what the handler does.
@@ -120,11 +116,22 @@ impl ConnService {
                         span.record("route", pattern);
                         let is_head = parts.method == Method::HEAD;
                         let body = HttpBody::new_limited(body, config.max_body_bytes);
-                        let head = RequestHead {
-                            parts,
-                            params,
-                            core: Arc::clone(&route.core),
-                            request_id: Arc::clone(&request_id),
+                        // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
+                        // The map is built only if the request's extensions are looked at. Hyper adds an entry of
+                        // its own to an upgrade request: that one gets the general treatment.
+                        let core = Arc::clone(&route.core);
+                        let head_id = Arc::clone(&request_id);
+                        let head = if parts.extensions.is_empty() {
+                            RequestHead::with_conn(
+                                parts,
+                                params,
+                                core,
+                                head_id,
+                                Arc::clone(&shared.conn),
+                            )
+                        } else {
+                            shared.conn.insert_into(&mut parts.extensions);
+                            RequestHead::new(parts, params, core, head_id)
                         };
                         let work = route
                             .core
@@ -162,6 +169,9 @@ impl ConnService {
             }
         }
 
+        // Whatever can look at the request (outer layers, Tower layers, hooks) sees the connection's entries in the
+        // extensions from the start, and `RouteInput` is added next to them.
+        shared.conn.insert_into(&mut parts.extensions);
         let mut app = shared.app.clone();
         let request = http::Request::from_parts(parts, body);
         CallFuture::General {

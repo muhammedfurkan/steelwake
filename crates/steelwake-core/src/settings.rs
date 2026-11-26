@@ -391,6 +391,12 @@ impl ConfigBuilder {
     ///
     /// Reports *all* unknown keys and source problems, plus the first value problem (serde stops at
     /// the first type error).
+    ///
+    /// # Errors
+    ///
+    /// Returns every problem found as [`ConfigErrors`]: unreadable or missing required files, malformed
+    /// environment variables, unknown keys in strict mode, and the first value that does not fit `T`
+    /// (missing field, wrong type).
     pub fn load<T: DeserializeOwned>(self) -> Result<Loaded<T>, ConfigErrors> {
         let Self {
             layers,

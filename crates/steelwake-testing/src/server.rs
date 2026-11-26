@@ -24,12 +24,22 @@ pub struct TestServer {
 
 impl TestServer {
     /// Builds `app` and serves it on a fresh ephemeral loopback port.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`AppError`] from [`App::build`] (invalid configuration or declaration, or a
+    /// failing provider factory), or an internal error if the loopback listener cannot be bound.
     pub async fn start(app: App) -> Result<Self, AppError> {
         let running = app.build().await?;
         Self::serve(running).await
     }
 
     /// Serves an already built app.
+    ///
+    /// # Errors
+    ///
+    /// Returns an internal [`AppError`] if the loopback listener cannot be bound or its local
+    /// address cannot be read.
     pub async fn serve(running: RunningApp) -> Result<Self, AppError> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -75,6 +85,11 @@ impl TestServer {
 
     /// Sends raw bytes on a fresh connection and returns everything the server
     /// writes until it closes the connection or `timeout` elapses.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] if the connection cannot be opened or the bytes cannot be
+    /// written. Hitting `timeout` is not an error: the bytes received so far are returned.
     pub async fn raw(&self, bytes: &[u8], timeout: Duration) -> Result<Vec<u8>, TestError> {
         let mut stream = TcpStream::connect(self.addr)
             .await
@@ -89,6 +104,11 @@ impl TestServer {
     }
 
     /// Signals shutdown and waits until the server has drained and released the port.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`AppError`] the serving task ended with, or an internal error if that task
+    /// panicked or was cancelled.
     pub async fn shutdown(mut self) -> Result<(), AppError> {
         self.app.shutdown();
         match self.task.take() {

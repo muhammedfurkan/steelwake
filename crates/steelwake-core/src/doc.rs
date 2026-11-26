@@ -1,4 +1,4 @@
-//! Route documentation metadata: the single, explicit source for OpenAPI and SDK generation.
+//! Route documentation metadata: the single, explicit source for `OpenAPI` and SDK generation.
 //!
 //! Nothing here is inferred from handler bodies. A route is *documented* only when the application
 //! attaches a [`RouteDoc`] to it with `App::document`/`Module::document`; every other route stays
@@ -99,7 +99,7 @@ impl RouteDoc {
         self
     }
 
-    /// Requires the named security scheme (declared in the OpenAPI options).
+    /// Requires the named security scheme (declared in the `OpenAPI` options).
     #[must_use]
     pub fn secured(mut self, scheme: &str) -> Self {
         self.security.push(scheme.to_owned());

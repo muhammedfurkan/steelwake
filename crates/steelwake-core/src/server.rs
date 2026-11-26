@@ -26,7 +26,7 @@ use crate::error::{AppError, Result};
 use crate::fast::{ConnService, ConnShared};
 use crate::lazy_timer::LazyTimer;
 use crate::service::AppService;
-use crate::signals::Shutdown;
+use crate::signals::{ConnInfo, Shutdown};
 use crate::stall::WriteStall;
 
 /// Where `listen` binds. A bare port binds loopback only.
@@ -61,6 +61,11 @@ impl From<(IpAddr, u16)> for ListenAddr {
 impl App {
     /// Builds the app, binds `addr` (loopback for a bare port) and serves until
     /// SIGINT/SIGTERM, then shuts down gracefully.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`App::build`] if the app cannot be built, `SWK-E005` if `addr` cannot be
+    /// bound, and the error of [`RunningApp::serve`] otherwise.
     pub async fn listen(self, addr: impl Into<ListenAddr>) -> Result<()> {
         let addr = addr.into().socket_addr();
         let running = self.build().await?;
@@ -161,6 +166,12 @@ impl RunningApp {
     /// `shutdown_deadline`); the listener, and so the port, is released as soon
     /// as shutdown is signalled. Connections upgraded to WebSocket are handed to
     /// tasks spawned through [`crate::Shutdown::spawn`], which the drain also waits for.
+    ///
+    /// # Errors
+    ///
+    /// Does not fail once running: errors from accepting a connection are logged and retried, and the
+    /// future resolves with `Ok(())` after the drain. The `Result` is shared with the other `serve_*`
+    /// entry points, which can fail at startup.
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
         self.serve_inner(listener, None, None).await
     }
@@ -214,26 +225,10 @@ impl RunningApp {
         let connections = Arc::new(Semaphore::new(config.max_connections));
 
         loop {
-            let permit = tokio::select! {
-                biased;
-                () = self.shutdown.cancelled() => break,
-                permit = Arc::clone(&connections).acquire_owned() => match permit {
-                    Ok(permit) => permit,
-                    Err(_closed) => break,
-                },
-            };
-            let (stream, peer) = tokio::select! {
-                biased;
-                () = self.shutdown.cancelled() => break,
-                accepted = listener.accept() => match accepted {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        // Typically EMFILE or ECONNABORTED: log, back off briefly, keep serving.
-                        tracing::warn!(error = %err, "accept failed");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
-                },
+            let (stream, peer, permit) = match self.accept_next(&listener, &connections).await {
+                Accepted::Stop => break,
+                Accepted::Retry => continue,
+                Accepted::Connection(stream, peer, permit) => (stream, peer, permit),
             };
             tracing::trace!(%peer, "connection accepted");
             // Best effort: small writes should not wait for Nagle.
@@ -247,39 +242,91 @@ impl RunningApp {
             };
             // Without the `tls` feature the parts type is `Infallible` (Copy): the clone is then redundant, not wrong.
             #[cfg_attr(not(feature = "tls"), allow(clippy::clone_on_copy))]
-            match tls.clone() {
-                None => {
-                    let stall = config.write_stall_timeout;
-                    launch(&tracker, workers.as_deref(), stream, move |stream| {
-                        let io = TokioIo::new(WriteStall::new(stream, stall));
-                        serve_http1(io, conn)
-                    });
-                }
-                #[cfg(feature = "tls")]
-                Some(parts) => {
-                    launch(&tracker, workers.as_deref(), stream, move |stream| {
-                        serve_tls_connection(stream, parts, conn)
-                    });
-                }
-                #[cfg(not(feature = "tls"))]
-                Some(never) => match never {},
-            }
+            let tls_parts = tls.clone();
+            launch_connection(&tracker, workers.as_deref(), tls_parts, stream, conn);
         }
 
         // Stop accepting and free the port before draining.
         drop(listener);
-        tracker.close();
-        if tokio::time::timeout(config.shutdown_deadline, tracker.wait())
-            .await
-            .is_err()
-        {
-            tracing::warn!("shutdown deadline reached; cancelling remaining connections");
-            force_stop.cancel();
-            tracker.wait().await;
-        }
+        drain(&tracker, &force_stop, config.shutdown_deadline).await;
         // Connections are gone; now release providers, in reverse initialisation order.
         self.close().await;
         Ok(())
+    }
+
+    /// Waits for a free connection slot and the next accepted connection, or for shutdown.
+    async fn accept_next(&self, listener: &TcpListener, connections: &Arc<Semaphore>) -> Accepted {
+        let permit = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return Accepted::Stop,
+            permit = Arc::clone(connections).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_closed) => return Accepted::Stop,
+            },
+        };
+        tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => Accepted::Stop,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, peer)) => Accepted::Connection(stream, peer, permit),
+                Err(err) => {
+                    // Typically EMFILE or ECONNABORTED: log, back off briefly, keep serving.
+                    tracing::warn!(error = %err, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Accepted::Retry
+                }
+            },
+        }
+    }
+}
+
+/// What one turn of the accept loop produced.
+enum Accepted {
+    /// Shutdown was signalled (or the connection limiter closed): leave the loop.
+    Stop,
+    /// Accepting failed and was logged: try again.
+    Retry,
+    /// A connection and the slot it occupies.
+    Connection(TcpStream, SocketAddr, tokio::sync::OwnedSemaphorePermit),
+}
+
+/// Starts serving one accepted connection, over TLS when configured.
+fn launch_connection(
+    tracker: &TaskTracker,
+    workers: Option<&Workers>,
+    tls: Option<TlsParts>,
+    stream: TcpStream,
+    conn: Conn,
+) {
+    match tls {
+        None => {
+            let stall = conn.config.write_stall_timeout;
+            launch(tracker, workers, stream, move |stream| {
+                let io = TokioIo::new(WriteStall::new(stream, stall));
+                serve_http1(io, conn)
+            });
+        }
+        #[cfg(feature = "tls")]
+        Some(parts) => {
+            launch(tracker, workers, stream, move |stream| {
+                serve_tls_connection(stream, parts, conn)
+            });
+        }
+        #[cfg(not(feature = "tls"))]
+        Some(never) => match never {},
+    }
+}
+
+/// Waits for the connections to finish, and cancels what is left once `deadline` has passed.
+async fn drain(tracker: &TaskTracker, force_stop: &CancellationToken, deadline: Duration) {
+    tracker.close();
+    if tokio::time::timeout(deadline, tracker.wait())
+        .await
+        .is_err()
+    {
+        tracing::warn!("shutdown deadline reached; cancelling remaining connections");
+        force_stop.cancel();
+        tracker.wait().await;
     }
 }
 
@@ -309,7 +356,7 @@ fn launch<F>(
         match TcpStream::from_std(std_stream) {
             Ok(stream) => serve(stream).await,
             Err(err) => {
-                tracing::debug!(error = %err, "could not register a connection with its worker")
+                tracing::debug!(error = %err, "could not register a connection with its worker");
             }
         }
     }));
@@ -417,8 +464,10 @@ impl Conn {
     fn hyper_service(&self) -> ConnService {
         ConnService(Arc::new(ConnShared {
             app: self.service.clone(),
-            peer: self.peer,
-            signals: self.signals.clone(),
+            conn: Arc::new(ConnInfo {
+                peer: self.peer,
+                signals: self.signals.clone(),
+            }),
         }))
     }
 }
@@ -530,7 +579,12 @@ where
         .serve_connection(io, conn.hyper_service())
         // WebSocket (and any other `Upgrade`) hands the IO to the handler that asked for it.
         .with_upgrades();
-    drive(connection, |c| c.graceful_shutdown(), &conn.signals).await;
+    drive(
+        connection,
+        hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown,
+        &conn.signals,
+    )
+    .await;
 }
 
 /// HTTP/2 limits, fixed rather than configurable: they bound what one connection may cost.
@@ -592,5 +646,10 @@ where
         .keep_alive_interval(KEEP_ALIVE_INTERVAL)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .serve_connection(io, conn.hyper_service());
-    drive(connection, |c| c.graceful_shutdown(), &conn.signals).await;
+    drive(
+        connection,
+        hyper::server::conn::http2::Connection::graceful_shutdown,
+        &conn.signals,
+    )
+    .await;
 }

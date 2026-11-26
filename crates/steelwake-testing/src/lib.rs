@@ -203,6 +203,13 @@ impl RequestBuilder {
     }
 
     /// Sends the request and collects the whole response.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] if building the request failed earlier (for example a body that
+    /// could not be serialised), the method, URI or headers do not form a valid HTTP request,
+    /// the response body cannot be read, or, for a socket request, the connection, handshake or
+    /// exchange fails or `peer()` was set on it (a socket request has its real peer).
     pub async fn send(self) -> Result<TestResponse, TestError> {
         if let Some(err) = self.error {
             return Err(err);
@@ -296,6 +303,10 @@ impl TestResponse {
     }
 
     /// Deserialises the body as JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] if the body is not valid JSON for `T`.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, TestError> {
         serde_json::from_slice(&self.body)
             .map_err(|err| TestError::new(format!("response is not the expected JSON: {err}")))

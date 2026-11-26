@@ -195,7 +195,9 @@ pub(crate) fn complete(era: Era, mut result: Map<String, Value>, cacheable: bool
 }
 
 pub(crate) fn response(id: &Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+    let mut message = json!({"jsonrpc": "2.0", "id": id, "result": null});
+    message["result"] = result;
+    message
 }
 
 pub(crate) fn error_response(id: &Value, error: &RpcError) -> Value {
@@ -289,7 +291,8 @@ mod tests {
     }
 
     fn meta(version: Value, caps: Option<Value>) -> Value {
-        let mut m = json!({ META_VERSION: version });
+        let mut m = json!({});
+        m[META_VERSION] = version;
         if let Some(c) = caps {
             m[META_CAPABILITIES] = c;
         }

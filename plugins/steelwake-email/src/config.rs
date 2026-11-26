@@ -143,7 +143,7 @@ impl EmailConfig {
     pub fn validate(&self) -> Result<()> {
         let mut issues = Vec::new();
         let mut bad = |path: &str, message: &'static str| {
-            issues.push(FieldIssue::new(format!("email.{path}"), "invalid", message))
+            issues.push(FieldIssue::new(format!("email.{path}"), "invalid", message));
         };
         let host_ok = !self.host.is_empty()
             && self.host.len() <= 253

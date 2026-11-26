@@ -148,8 +148,9 @@ fn backoff_is_full_jitter_within_a_doubling_ceiling() {
 
 #[test]
 fn worker_configuration_is_validated() {
-    assert!(WorkerConfig::new("mail").validate().is_ok());
     type Change = Box<dyn Fn(&mut WorkerConfig)>;
+
+    assert!(WorkerConfig::new("mail").validate().is_ok());
     let cases: [(&str, Change); 9] = [
         ("worker.queue", Box::new(|c| c.queue = "Bad Name".into())),
         ("worker.queue", Box::new(|c| c.queue = String::new())),

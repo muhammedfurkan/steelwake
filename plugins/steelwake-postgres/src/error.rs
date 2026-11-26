@@ -1,4 +1,4 @@
-//! SQLx errors to application errors, without leaking SQL text, URLs or schema names.
+//! `SQLx` errors to application errors, without leaking SQL text, URLs or schema names.
 
 use sqlx::error::DatabaseError;
 use steelwake_core::{AppError, Result};
@@ -18,7 +18,7 @@ pub fn constraint_of(error: &sqlx::Error) -> Option<&str> {
         .and_then(DatabaseError::constraint)
 }
 
-/// Maps a SQLx error to the client-safe [`AppError`]; the original is kept as the internal cause.
+/// Maps a `SQLx` error to the client-safe [`AppError`]; the original is kept as the internal cause.
 ///
 /// | database condition | response |
 /// |---|---|
@@ -54,7 +54,7 @@ pub fn map_error(error: sqlx::Error) -> AppError {
     mapped.with_source(error)
 }
 
-/// `.db()` on a SQLx result: `query.fetch_one(pool).await.db()?`.
+/// `.db()` on a `SQLx` result: `query.fetch_one(pool).await.db()?`.
 pub trait DbResultExt<T> {
     /// Converts the error with [`map_error`].
     ///

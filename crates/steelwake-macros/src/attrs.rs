@@ -38,7 +38,7 @@ impl RenameRule {
         })
     }
 
-    /// Applies the rule to a snake_case field name.
+    /// Applies the rule to a `snake_case` field name.
     pub(crate) fn field(self, name: &str) -> String {
         let name = name.strip_prefix("r#").unwrap_or(name);
         match self {
@@ -57,7 +57,7 @@ impl RenameRule {
         }
     }
 
-    /// Applies the rule to a PascalCase variant name.
+    /// Applies the rule to a `PascalCase` variant name.
     pub(crate) fn variant(self, name: &str) -> String {
         match self {
             Self::Pascal => name.to_owned(),
@@ -273,8 +273,23 @@ pub(crate) fn parse(input: &DeriveInput) -> Result<Parsed> {
             "generic types are not supported by the Steelwake derives (a named schema needs one concrete type)",
         ));
     }
+    let container = parse_container(&input.attrs)?;
+    let shape = match &input.data {
+        Data::Struct(data) => parse_struct_shape(input, data, &container)?,
+        Data::Enum(data) => parse_enum_shape(data, &container)?,
+        Data::Union(_) => return Err(Error::new_spanned(&input.ident, "unions are not supported")),
+    };
+    Ok(Parsed {
+        ident: input.ident.clone(),
+        container,
+        shape,
+    })
+}
+
+/// Reads the container-level `serde`, `schema` and `validate` attributes.
+fn parse_container(attrs: &[syn::Attribute]) -> Result<Container> {
     let mut container = Container::default();
-    for attr in &input.attrs {
+    for attr in attrs {
         if attr.path().is_ident("serde") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename_all") {
@@ -311,66 +326,66 @@ pub(crate) fn parse(input: &DeriveInput) -> Result<Parsed> {
             ));
         }
     }
+    Ok(container)
+}
 
-    let shape = match &input.data {
-        Data::Struct(data) => {
-            let Fields::Named(named) = &data.fields else {
-                return Err(Error::new_spanned(
-                    &input.ident,
-                    "only structs with named fields are supported",
-                ));
-            };
-            let mut fields = Vec::new();
-            for field in &named.named {
-                fields.push(parse_field(field, &container)?);
-            }
-            Shape::Struct(fields)
-        }
-        Data::Enum(data) => {
-            let mut variants = Vec::new();
-            for variant in &data.variants {
-                if !matches!(variant.fields, Fields::Unit) {
-                    return Err(Error::new_spanned(
-                        variant,
-                        "only enums with unit variants are supported (data-carrying variants have no faithful single schema)",
-                    ));
-                }
-                let mut name = None;
-                for attr in &variant.attrs {
-                    if attr.path().is_ident("serde") {
-                        attr.parse_nested_meta(|meta| {
-                            if meta.path.is_ident("rename") {
-                                let lit: LitStr = meta.value()?.parse()?;
-                                name = Some(lit.value());
-                                Ok(())
-                            } else {
-                                Err(unsupported(&meta, "serde"))
-                            }
-                        })?;
-                    } else if attr.path().is_ident("validate") || attr.path().is_ident("schema") {
-                        return Err(Error::new_spanned(
-                            attr,
-                            "variants take only `#[serde(rename = \"...\")]`",
-                        ));
-                    }
-                }
-                let ident = variant.ident.to_string();
-                let name = name.unwrap_or_else(|| {
-                    container
-                        .rename_all
-                        .map_or_else(|| ident.clone(), |r| r.variant(&ident))
-                });
-                variants.push(Variant { name });
-            }
-            Shape::Enum(variants)
-        }
-        Data::Union(_) => return Err(Error::new_spanned(&input.ident, "unions are not supported")),
+/// The fields of a struct with named fields.
+fn parse_struct_shape(
+    input: &DeriveInput,
+    data: &syn::DataStruct,
+    container: &Container,
+) -> Result<Shape> {
+    let Fields::Named(named) = &data.fields else {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "only structs with named fields are supported",
+        ));
     };
-    Ok(Parsed {
-        ident: input.ident.clone(),
-        container,
-        shape,
-    })
+    let mut fields = Vec::new();
+    for field in &named.named {
+        fields.push(parse_field(field, container)?);
+    }
+    Ok(Shape::Struct(fields))
+}
+
+/// The wire names of an enum with unit variants.
+fn parse_enum_shape(data: &syn::DataEnum, container: &Container) -> Result<Shape> {
+    let mut variants = Vec::new();
+    for variant in &data.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(Error::new_spanned(
+                variant,
+                "only enums with unit variants are supported (data-carrying variants have no faithful single schema)",
+            ));
+        }
+        let mut name = None;
+        for attr in &variant.attrs {
+            if attr.path().is_ident("serde") {
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("rename") {
+                        let lit: LitStr = meta.value()?.parse()?;
+                        name = Some(lit.value());
+                        Ok(())
+                    } else {
+                        Err(unsupported(&meta, "serde"))
+                    }
+                })?;
+            } else if attr.path().is_ident("validate") || attr.path().is_ident("schema") {
+                return Err(Error::new_spanned(
+                    attr,
+                    "variants take only `#[serde(rename = \"...\")]`",
+                ));
+            }
+        }
+        let ident = variant.ident.to_string();
+        let name = name.unwrap_or_else(|| {
+            container
+                .rename_all
+                .map_or_else(|| ident.clone(), |r| r.variant(&ident))
+        });
+        variants.push(Variant { name });
+    }
+    Ok(Shape::Enum(variants))
 }
 
 fn parse_field(field: &syn::Field, container: &Container) -> Result<FieldInfo> {

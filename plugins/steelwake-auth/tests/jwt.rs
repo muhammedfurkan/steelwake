@@ -119,6 +119,10 @@ fn a_valid_token_round_trips_into_a_typed_principal() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "a sequence of forged tokens, each with its expected rejection reason, sharing one verifier and one set of fixtures"
+)]
 fn expired_wrong_issuer_wrong_audience_and_other_bad_claims_are_rejected_with_the_right_reason() {
     let verifier = hs_verifier();
     let back = SystemTime::now() - Duration::from_secs(7200);
@@ -618,9 +622,14 @@ fn asymmetric_algorithms_verify_and_foreign_keys_do_not() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table of invalid configurations checked in a single loop; splitting it would scatter the table"
+)]
 fn configuration_and_issuer_limits_are_validated() {
-    let hs = [JwtAlgorithm::Hs256];
     type Tweak = Box<dyn Fn(&mut JwtConfig)>;
+
+    let hs = [JwtAlgorithm::Hs256];
     let cases: Vec<(&str, Tweak)> = vec![
         ("auth.jwt.issuer", Box::new(|c| c.issuer = String::new())),
         ("auth.jwt.audiences", Box::new(|c| c.audiences.clear())),

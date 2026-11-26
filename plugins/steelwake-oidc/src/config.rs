@@ -152,7 +152,7 @@ impl OidcConfig {
     pub fn validate(&self) -> Result<()> {
         let mut issues = Vec::new();
         let mut bad = |path: &str, message: &'static str| {
-            issues.push(FieldIssue::new(format!("oidc.{path}"), "invalid", message))
+            issues.push(FieldIssue::new(format!("oidc.{path}"), "invalid", message));
         };
         match url::Url::parse(&self.issuer) {
             Ok(url)

@@ -9,3 +9,8 @@ steelwake = { path = "../../../crates/steelwake", features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+mimalloc = { version = "0.1", optional = true, default-features = false }
+
+[features]
+# Build every server with the same allocator: `cargo build --release --features mimalloc` (benchmarks/README.md).
+mimalloc = ["dep:mimalloc"]

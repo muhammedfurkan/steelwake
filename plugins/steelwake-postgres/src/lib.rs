@@ -1,15 +1,15 @@
 //! PostgreSQL for Steelwake.
 //!
 //! * [`PostgresConfig`]: validated configuration with a [`Secret`](steelwake_core::Secret) URL and bounded timeouts.
-//! * [`Postgres`]: a SQLx pool with bounded connect/acquire/statement timeouts, [`Postgres::transaction`]
+//! * [`Postgres`]: a `SQLx` pool with bounded connect/acquire/statement timeouts, [`Postgres::transaction`]
 //!   (commit on `Ok`, rollback on `Err` or drop), health check and graceful close.
-//! * [`DbResultExt::db`] / [`map_error`]: SQLx errors to [`steelwake_core::AppError`] without leaking SQL, URLs or schema names.
+//! * [`DbResultExt::db`] / [`map_error`]: `SQLx` errors to [`steelwake_core::AppError`] without leaking SQL, URLs or schema names.
 //! * [`Migrations`]: checksummed, advisory-locked migrations run by an **explicit** call; never on start in production.
 //! * [`install`]: registers the pool as a provider and closes it on shutdown.
 //!
 //! Always bind values (`sqlx::query("… $1").bind(x)`); never format user input into SQL.
 //! TLS (rustls) is configured with [`SslMode`]: `verify-full` for production, which the configuration requires when
-//! `production` is set. SQLx's own default is `prefer`, which an active attacker can downgrade to plain text.
+//! `production` is set. `SQLx`'s own default is `prefer`, which an active attacker can downgrade to plain text.
 
 mod config;
 mod error;

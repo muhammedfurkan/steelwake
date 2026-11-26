@@ -177,8 +177,16 @@ fn schema_with(extra: Value, required: &[&str], paging: bool) -> Value {
 
 /// All tools, sorted by name (deterministic `tools/list`).
 pub(crate) fn registry() -> Vec<ToolDef> {
+    let mut tools = read_tools();
+    tools.extend(action_tools());
+    tools.sort_by(|a, b| a.name.cmp(b.name));
+    tools
+}
+
+/// The tools that only read the stored manifest and bundled documentation.
+fn read_tools() -> Vec<ToolDef> {
     let id = json!({"type": "string", "minLength": 1, "maxLength": 128});
-    let mut tools = vec![
+    vec![
         ToolDef {
             name: "get_project_context",
             title: "Project context",
@@ -264,6 +272,12 @@ pub(crate) fn registry() -> Vec<ToolDef> {
             ),
             gate: Gate::Always,
         },
+    ]
+}
+
+/// The tools gated behind `--allow-write` / `--allow-exec`.
+fn action_tools() -> Vec<ToolDef> {
+    vec![
         ToolDef {
             name: "generate_module",
             title: "Generate a module",
@@ -296,9 +310,7 @@ pub(crate) fn registry() -> Vec<ToolDef> {
             schema: schema_with(json!({}), &[], false),
             gate: Gate::Exec,
         },
-    ];
-    tools.sort_by(|a, b| a.name.cmp(b.name));
-    tools
+    ]
 }
 
 /// Runs a (permitted, validated) tool. Read tools run on the blocking pool under a deadline.
@@ -577,14 +589,16 @@ fn diagnostic(
     evidence: Value,
     fix: Option<&str>,
 ) -> Value {
-    json!({
+    let mut item = json!({
         "code": code,
         "severity": severity,
         "message": message,
         "location": location,
-        "evidence": evidence,
+        "evidence": null,
         "suggested_fix": fix,
-    })
+    });
+    item["evidence"] = evidence;
+    item
 }
 
 fn get_diagnostics(ctx: &Ctx, args: &Value) -> Handled {

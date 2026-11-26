@@ -1,4 +1,4 @@
-//! The relying party against a *real* OpenID provider started by the person running the test (`scripts/external-oidc.sh`:
+//! The relying party against a *real* `OpenID` provider started by the person running the test (`scripts/external-oidc.sh`:
 //! Dex in Docker with its mock connector, which signs the user in without a password form). Opt-in: `#[ignore]`d, so it shows
 //! as ignored (never as passed) unless run with `--ignored`; then it fails when the variables are missing.
 //!
