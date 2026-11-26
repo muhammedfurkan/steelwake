@@ -26,8 +26,12 @@ mod describe;
 mod doc;
 mod error;
 mod extract;
+#[cfg(feature = "server")]
+mod fast;
 mod handler;
 pub mod hooks;
+#[cfg(feature = "server")]
+mod lazy_timer;
 pub mod manifest;
 mod module;
 mod node;

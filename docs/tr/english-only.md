@@ -40,3 +40,4 @@ Aşağıdaki sayfalar yalnızca İngilizce olarak var. Bağlantılar İngilizce 
 * [ADR 0024 — Licence: MIT](../adr/0024-licence-mit.html)
 * [ADR 0025 — Name, trademark, package and domain review](../adr/0025-name-review.html)
 * [ADR 0026 — Rename the framework from "Gunwale" to "Steelwake"](../adr/0026-rename-to-steelwake.html)
+* [ADR 0027 — Request-path performance](../adr/0027-request-path-performance.html)

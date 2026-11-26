@@ -41,6 +41,12 @@ fn main() -> Result<()> {
             Json(UserView { id, verbose: q.verbose.unwrap_or(false) })
         })?;
         app.post("/items", create)?;
-        app.listen(port).await
+        // `THREAD_PER_CORE=1`: one single-threaded runtime per worker instead of the work-stealing pool (the
+        // listener-side choice only; the handlers are the same).
+        if std::env::var_os("THREAD_PER_CORE").is_some() {
+            app.listen_thread_per_core(port, workers).await
+        } else {
+            app.listen(port).await
+        }
     })
 }

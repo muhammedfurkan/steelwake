@@ -45,7 +45,48 @@ yukarıdaki gibidir (64 bağlantı, 8 sn'lik 5 çalıştırmanın medyanı).
 Burada Steelwake ham Hyper'in 0.69–0.87 katında, Axum'un 0.73–0.91 katındadır; p99 gecikmesi Hyper'deki yaklaşık 0.63 ms'ye karşılık 0.74–1.02 ms
 arasındadır. **En fazla %5 ek yük tasarım hedefi bu makinede karşılanmıyor.** Yukarıdaki macOS ölçümü yük üretici tarafından sınırlanmıştı ve farkı
 gizledi; Linux'ta yük üretici Steelwake için sınır değil (Hyper ve Axum yaklaşık 190k istek/sn'ye çıkıyor, Steelwake 130k–163k). En yavaş yollar hata
-yollarıdır (422: 0.69×, 404: 0.76×). Bu sonuç için henüz bir optimizasyon yapılmadı; sıradaki adım Linux'ta profil çıkarmak.
+yollarıdır (422: 0.69×, 404: 0.76×). Bu, [ADR 0027](../adr/0027-request-path-performance.html) için çıkış noktasıydı; sonrasındaki sonuçlar aşağıda.
 
 Makine paylaşımlı: `background-load.log` içindeki örneklenen saniyelerin birkaçında diğer işlemler kısa süre sabitlenmiş vCPU'lar üzerinde çalışmış görünüyor ve
 frekans yönetimi bizim denetimimizde değil. Ham veri: depodaki `benchmarks/results/2026-11-26-linux-epyc/` dizini.
+
+### İstek yolu çalışmasından sonra (ADR 0027)
+
+Aynı sanal makine, aynı protokol; [ADR 0027](../adr/0027-request-path-performance.html) değişikliklerinden sonra: yaygın istek için kısa yol, tembel başlık
+zamanlayıcısı ve isteğe bağlı thread-per-core çalışma zamanı (`App::listen_thread_per_core`). İki düzenek var; her biri 8 sn'lik 5 çalıştırmanın medyanı ve
+değerler varsayılan çok iş parçacıklı çalışma zamanındaki ham Hyper'e oranıdır. thread-per-core satırları aynı düzenle (worker başına tek iş parçacıklı bir
+çalışma zamanı) koşar.
+
+![Linux'ta route ve framework'e göre saniyedeki istek sayısı, ADR 0027 sonrası](../assets/benchmarks-throughput-linux2.svg)
+
+*Standart düzenek* (sabitlenmiş 4 vCPU üzerinde 4 sunucu worker'ı, diğer 4 vCPU üzerinde yük üretici, 64 bağlantı). Sınır burada yük üreticidir
+(yaklaşık 180–190k istek/sn); bu yüzden birkaç yüzdelik farklar gürültüdür:
+
+| Sunucu | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.00× | 0.96× | 0.96× | 1.02× | 0.94× | 0.99× |
+| Axum 0.8 | 1.02× | 0.96× | 0.91× | 0.96× | 0.94× | 0.98× |
+| Actix Web 4.20 | 1.01× | 0.95× | 0.94× | 0.99× | 1.02× | 0.97× |
+| **Steelwake** | 0.97× | 0.93× | 0.92× | 0.94× | 0.80× | 0.90× |
+| **Steelwake, thread-per-core** | 0.97× | 0.98× | 0.92× | 0.99× | 0.94× | 0.96× |
+
+*Sunucuya bağlı düzenek* (sabitlenmiş 2 vCPU üzerinde 2 sunucu worker'ı, diğer 6 vCPU üzerinde 6 iş parçacıklı yük üretici, 96 bağlantı); burada sınır yük
+üretici değil sunucudur:
+
+| Sunucu | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.10× | 1.12× | 1.10× | 1.18× | 1.09× | 1.11× |
+| Axum 0.8 | 0.86× | 0.75× | 0.75× | 0.90× | 0.82× | 0.85× |
+| Actix Web 4.20 | 1.08× | 1.03× | 0.92× | 1.10× | 0.96× | 1.06× |
+| **Steelwake** | 0.84× | 0.82× | 0.81× | 0.92× | 0.70× | 0.79× |
+| **Steelwake, thread-per-core** | 0.97× | 0.97× | 0.98× | 1.05× | 0.82× | 0.92× |
+
+Steelwake, varsayılan çalışma zamanında (standart düzenek) ham Hyper'in 0.69–0.87 katından 0.80–0.97 katına çıktı; sunucuya bağlı düzenekte varsayılan
+çalışma zamanında dört route'ta, thread-per-core modunda beş route'ta Axum'u geçiyor. **Ham Hyper'e göre en fazla %5 ek yük hedefi ve Hyper ile Actix'i
+geçme hedefi karşılanmadı**: sunucuya bağlı düzenekte Steelwake varsayılan olarak Hyper'in 0.70–0.92 katında, thread-per-core modunda 0.82–1.05 katındadır;
+çıplak thread-per-core Hyper 1.09–1.18, Actix 0.92–1.10 katına ulaşıyor. Çıplak thread-per-core Hyper ile aradaki fark istek başına yaklaşık 1.3 µs kullanıcı
+CPU'sudur (yaklaşık 3.6–4.1 µs'ye karşı yaklaşık 2.1 µs; Actix yaklaşık 2.7 µs) ve birçok küçük kalemden oluşur. `422` route'u varsayılan çalışma
+zamanında en zayıf olandır (0.80× ve 0.70×) ve daha ayrıntılı ayrıştırılmadı. Çekirdek zamanı (istek başına yaklaşık 9–12 µs) her sunucuda aynıdır ve
+baskındır; yukarıdaki farklar toplamın birkaç yüzdesidir. Veri ve ortam: `benchmarks/results/2026-11-26-linux-epyc-2/` (`standard/`, `server-bound/`).

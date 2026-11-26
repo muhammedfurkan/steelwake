@@ -33,6 +33,9 @@ def server_cmd(name, workers):
     if name == "axum":    return [str(TARGET / "axum-app")], env
     if name == "actix":   return [str(TARGET / "actix-app")], env
     if name == "steelwake":   return [str(TARGET / "steelwake-app")], env
+    # Thread-per-core variants: one single-threaded runtime per worker, no work stealing (Actix always works this way).
+    if name == "hyper-tpc":     return [str(TARGET / "hyper-raw-tpc")], env
+    if name == "steelwake-tpc": return [str(TARGET / "steelwake-app")], dict(env, THREAD_PER_CORE="1")
     if name == "fastify": return ["node", str(HERE / "fastify" / "server.js")], env
     if name == "fiber":   return [str(HERE / "fiber" / "fiber-bench")], env
     raise SystemExit(f"unknown server {name}")

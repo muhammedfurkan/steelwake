@@ -96,4 +96,5 @@ ADR 0023 — Rename the framework from "Veyra" to "Gunwale" <adr/0023-rename-to-
 ADR 0024 — Licence: MIT <adr/0024-licence-mit>
 ADR 0025 — Name, trademark, package and domain review <adr/0025-name-review>
 ADR 0026 — Rename the framework from "Gunwale" to "Steelwake" <adr/0026-rename-to-steelwake>
+ADR 0027 — Request-path performance <adr/0027-request-path-performance>
 ```
