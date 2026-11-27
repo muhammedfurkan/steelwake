@@ -26,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
   four-digit group ids and then signals every process of the user. It is now `kill -s KILL -- -<pgid>`, with a regression test.
 
 ### Changed
+* HTTP/1.1 connection loop (ADR 0029): a small loop on `httparse` serves the plain request itself (head, small body, buffered response) and hands everything
+  else to Hyper unchanged, together with the bytes already read; a response only Hyper can write is written by Hyper with the handler having run once. On the CPU-pinned Linux VM,
+  server-bound, Steelwake in thread-per-core mode is 1.05–1.28× of the multi-threaded raw Hyper (ahead on every route) and ahead of Axum on every route in both runtimes;
+  it is still 2–5 % behind a bare thread-per-core Hyper on five routes (`benchmarks/results/2026-11-27-linux-epyc-4/`); not a promise. New dependencies: `httparse`, `httpdate` (already in the tree through Hyper).
 * Renamed twice before any release: the first working title to Gunwale (ADR 0023), then Gunwale to Steelwake (ADR 0026): crates `steelwake-*`,
   binary `steelwake`, variables `STEELWAKE_*`, error-code prefixes `SWK*-`.
 * Licensed under MIT (ADR 0024).

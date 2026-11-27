@@ -28,6 +28,8 @@ mod error;
 mod extract;
 #[cfg(feature = "server")]
 mod fast;
+#[cfg(feature = "server")]
+mod h1;
 mod handler;
 pub mod hooks;
 #[cfg(feature = "server")]

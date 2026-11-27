@@ -24,6 +24,7 @@ use crate::codes;
 use crate::config::ServerConfig;
 use crate::error::{AppError, Result};
 use crate::fast::{ConnService, ConnShared};
+use crate::h1::{self, Replay, Resume};
 use crate::lazy_timer::LazyTimer;
 use crate::service::AppService;
 use crate::signals::{ConnInfo, Shutdown};
@@ -302,8 +303,7 @@ fn launch_connection(
         None => {
             let stall = conn.config.write_stall_timeout;
             launch(tracker, workers, stream, move |stream| {
-                let io = TokioIo::new(WriteStall::new(stream, stall));
-                serve_http1(io, conn)
+                serve_http1(WriteStall::new(stream, stall), conn)
             });
         }
         #[cfg(feature = "tls")]
@@ -508,17 +508,21 @@ impl std::task::Wake for CancelGate {
 }
 
 /// How the first stage of [`drive`] ended.
-enum Stage {
-    Finished(std::result::Result<(), hyper::Error>),
+enum Stage<T> {
+    Finished(T),
     Forced,
     Graceful,
 }
 
-/// Drives one hyper connection until it ends, shutdown is signalled (graceful, then forced) or the
-/// force-stop fires.
-async fn drive<F>(connection: F, graceful: impl FnOnce(Pin<&mut F>), signals: &Shutdown)
+/// Drives one connection until it ends, shutdown is signalled (graceful, then forced) or the force-stop fires.
+/// Returns what the connection produced, or `None` when it was cut off by the force-stop.
+async fn drive<F, T>(
+    connection: F,
+    graceful: impl FnOnce(Pin<&mut F>),
+    signals: &Shutdown,
+) -> Option<T>
 where
-    F: Future<Output = std::result::Result<(), hyper::Error>>,
+    F: Future<Output = T>,
 {
     // `signals` belongs to this connection (see `Shutdown::for_connection`): waiting on the root tokens instead would
     // take one lock shared by every connection each time this task is polled, that is, on every request.
@@ -548,26 +552,37 @@ where
         Poll::Pending
     })
     .await;
-    let result = match stage {
-        Stage::Finished(result) => result,
-        Stage::Forced => return,
+    match stage {
+        Stage::Finished(result) => Some(result),
+        Stage::Forced => None,
         Stage::Graceful => {
             graceful(connection.as_mut());
             tokio::select! {
-                result = connection.as_mut() => result,
-                () = force.cancelled() => return,
+                result = connection.as_mut() => Some(result),
+                () = force.cancelled() => None,
             }
         }
-    };
-    if let Err(err) = result {
-        tracing::debug!(error = %err, "connection ended with error");
     }
 }
 
-async fn serve_http1<IO>(io: IO, conn: Conn)
+/// Serves one HTTP/1.1 connection: the lean loop of [`crate::h1`] for the requests it understands, Hyper for the
+/// rest (and for the remainder of the connection once it has taken over).
+async fn serve_http1<IO>(mut io: IO, conn: Conn)
 where
-    IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let service = conn.hyper_service();
+    let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let outcome = {
+        let fast = h1::run(&mut io, &service, &conn.config, &closing);
+        let flag = Arc::clone(&closing);
+        let stop = move |_: Pin<&mut _>| flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        drive(fast, stop, &conn.signals).await
+    };
+    let (prefix, first) = match outcome {
+        None | Some(h1::Outcome::Done) => return,
+        Some(h1::Outcome::Handover { prefix, first }) => (prefix, first),
+    };
     let connection = http1::Builder::new()
         .timer(LazyTimer::new())
         .header_read_timeout(conn.config.header_read_timeout)
@@ -576,15 +591,21 @@ where
         .writev(false)
         .max_header_size(conn.config.max_header_bytes)
         .max_buf_size(conn.config.max_header_bytes)
-        .serve_connection(io, conn.hyper_service())
+        .serve_connection(
+            TokioIo::new(Replay::new(prefix, io)),
+            Resume::new(service, first),
+        )
         // WebSocket (and any other `Upgrade`) hands the IO to the handler that asked for it.
         .with_upgrades();
-    drive(
+    let result = drive(
         connection,
         hyper::server::conn::http1::UpgradeableConnection::graceful_shutdown,
         &conn.signals,
     )
     .await;
+    if let Some(Err(err)) = result {
+        tracing::debug!(error = %err, "connection ended with error");
+    }
 }
 
 /// HTTP/2 limits, fixed rather than configurable: they bound what one connection may cost.
@@ -619,12 +640,10 @@ async fn serve_tls_connection(stream: TcpStream, (acceptor, timeout): TlsParts, 
         }
         Ok(Ok(tls)) => tls,
     };
-    let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-    let io = TokioIo::new(tls);
-    if http2 {
-        serve_http2(io, conn).await;
+    if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
+        serve_http2(TokioIo::new(tls), conn).await;
     } else {
-        serve_http1(io, conn).await;
+        serve_http1(tls, conn).await;
     }
 }
 
@@ -646,10 +665,13 @@ where
         .keep_alive_interval(KEEP_ALIVE_INTERVAL)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .serve_connection(io, conn.hyper_service());
-    drive(
+    let result = drive(
         connection,
         hyper::server::conn::http2::Connection::graceful_shutdown,
         &conn.signals,
     )
     .await;
+    if let Some(Err(err)) = result {
+        tracing::debug!(error = %err, "connection ended with error");
+    }
 }
