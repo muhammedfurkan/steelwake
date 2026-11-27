@@ -4,20 +4,33 @@ The latest full-field run compares throughput on six HTTP/1.1 routes. Each route
 
 ## Latest Linux results
 
-Steelwake finished first in **25 of 30 races** on the shared EPYC-Rome VM, up from 22 in the preceding run. Thread-per-core Hyper won the other five. The selected implementation had the highest median throughput on all six routes. Each cell in the final column gives Steelwake's rank in one repetition.
+Steelwake won **28/30 races on EPYC-Rome** and **23/30 on EPYC 9355P**. First place requires beating Hyper in both configurations, Axum, Actix Web, Fiber and Fastify in the same repetition. Each server used two vCPUs, with six separate client vCPUs and 96 persistent loopback connections. Both guests ran the same binaries, Node executable and Fastify packages. The 9355P guest started the benchmark with a one-minute load average of 0.12 and used a different kernel.
 
-| Route | Steelwake req/s | Fastest rival (median req/s) | Difference | First-place finishes | Ranks across repetitions |
-|---|---:|---|---:|---:|---|
-| GET / | 189,105 | Hyper TPC (170,520) | +10.9% | 5/5 | 1 · 1 · 1 · 1 · 1 |
-| GET /json | 179,376 | Hyper TPC (168,560) | +6.4% | 3/5 | 1 · 2 · 1 · 2 · 1 |
-| GET /users/42?verbose=true | 176,632 | Hyper TPC (162,952) | +8.4% | 5/5 | 1 · 1 · 1 · 1 · 1 |
-| POST /items (201) | 165,486 | Hyper TPC (139,249) | +18.8% | 5/5 | 1 · 1 · 1 · 1 · 1 |
-| POST /items (422) | 165,336 | Hyper TPC (155,951) | +6.0% | 3/5 | 1 · 1 · 1 · 2 · 2 |
-| GET /nope (404) | 180,425 | Hyper TPC (173,284) | +4.1% | 4/5 | 1 · 1 · 1 · 1 · 3 |
+| Route | EPYC-Rome req/s | Firsts | EPYC 9355P req/s | Firsts |
+|---|---:|---:|---:|---:|
+| GET / | 184,588 | 5/5 | 354,698 | 4/5 |
+| GET /json | 178,238 | 5/5 | 347,164 | 3/5 |
+| GET /users/42?verbose=true | 172,960 | 4/5 | 363,124 | 5/5 |
+| POST /items (201) | 167,455 | 5/5 | 334,918 | 4/5 |
+| POST /items (422) | 167,028 | 4/5 | 323,448 | 3/5 |
+| GET /nope (404) | 180,794 | 5/5 | 364,637 | 4/5 |
 
-![Steelwake throughput relative to the fastest rival in each repetition](results/2026-11-27-linux-epyc-10/field/races.svg)
+Rates are five-run medians. The win counts use individual repetitions. Steelwake had the highest median throughput on each route on both hosts. Hyper TPC took the other two races on EPYC-Rome. On EPYC 9355P, Hyper TPC took five and default Hyper took two. The preceding EPYC-Rome run recorded 25/30. The current runs returned 106,697,976 and 219,564,208 expected responses with zero measured transport errors.
 
-All 106,013,462 measured responses returned the expected status. The worst observed 404 loss would have required about 6.3% higher throughput to tie. The corresponding worst gaps were 3.0% for JSON and 5.6% for 422. [Direct before/after measurements](results/2026-11-27-linux-epyc-10/results.md) · [Full results, latency, winners and gaps](results/2026-11-27-linux-epyc-10/field/results.md) · [Raw measurements](results/2026-11-27-linux-epyc-10/field/raw.jsonl).
+[EPYC-Rome results, heatmap and samples](results/2026-11-27-linux-epyc-11/confirmation/results.md) · [EPYC 9355P results and samples](results/2026-11-27-linux-epyc-11/epyc-9355p/results.md) · [Code changes and comparisons with the preceding release](results/2026-11-27-linux-epyc-11/results.md).
+
+<details>
+<summary>Throughput difference from the fastest rival in each race</summary>
+
+**EPYC-Rome**
+
+![EPYC-Rome races](results/2026-11-27-linux-epyc-11/confirmation/races.svg)
+
+**EPYC 9355P**
+
+![EPYC 9355P races](results/2026-11-27-linux-epyc-11/epyc-9355p/races.svg)
+
+</details>
 
 ## Participants and routes
 
@@ -47,12 +60,29 @@ python3 race.py --out results/my-run
 python3 race_report.py results/my-run
 ```
 
-The default race uses two server workers on vCPUs 8–9, six client threads on vCPUs 10–15, 96 keep-alive connections, one second of warm-up and four measured seconds. Fastify uses one Node process. Use a fresh output directory for each run. The report includes per-repetition rankings, p99 latency, and the largest throughput gap observed on each route.
+The default race uses two server workers on vCPUs 8–9, six client threads on vCPUs 10–15, 96 keep-alive connections, one second of warm-up and four measured seconds. Fastify uses one Node process. On the eight-vCPU guest the arguments were `--server-cpus 0-1 --loadgen-cpus 2-7`. Use a fresh output directory for each run. The report includes per-repetition rankings, p99 latency, and the largest throughput gap observed on each route.
 
 ## Archive
 
 <details>
 <summary>Historical charts, tables and protocols</summary>
+
+### Previous full-field comparison
+
+Steelwake finished first in **25 of 30 races** on the shared EPYC-Rome VM, up from 22 in the preceding run. Thread-per-core Hyper won the other five. The selected implementation had the highest median throughput on all six routes. Each cell in the final column gives Steelwake's rank in one repetition.
+
+| Route | Steelwake req/s | Fastest rival (median req/s) | Difference | First-place finishes | Ranks across repetitions |
+|---|---:|---|---:|---:|---|
+| GET / | 189,105 | Hyper TPC (170,520) | +10.9% | 5/5 | 1 · 1 · 1 · 1 · 1 |
+| GET /json | 179,376 | Hyper TPC (168,560) | +6.4% | 3/5 | 1 · 2 · 1 · 2 · 1 |
+| GET /users/42?verbose=true | 176,632 | Hyper TPC (162,952) | +8.4% | 5/5 | 1 · 1 · 1 · 1 · 1 |
+| POST /items (201) | 165,486 | Hyper TPC (139,249) | +18.8% | 5/5 | 1 · 1 · 1 · 1 · 1 |
+| POST /items (422) | 165,336 | Hyper TPC (155,951) | +6.0% | 3/5 | 1 · 1 · 1 · 2 · 2 |
+| GET /nope (404) | 180,425 | Hyper TPC (173,284) | +4.1% | 4/5 | 1 · 1 · 1 · 1 · 3 |
+
+![Steelwake throughput relative to the fastest rival in each repetition](results/2026-11-27-linux-epyc-10/field/races.svg)
+
+All 106,013,462 measured responses returned the expected status. The worst observed 404 loss would have required about 6.3% higher throughput to tie. The corresponding worst gaps were 3.0% for JSON and 5.6% for 422. [Direct before/after measurements](results/2026-11-27-linux-epyc-10/results.md) · [Full results, latency, winners and gaps](results/2026-11-27-linux-epyc-10/field/results.md) · [Raw measurements](results/2026-11-27-linux-epyc-10/field/raw.jsonl).
 
 ### Full Linux field
 

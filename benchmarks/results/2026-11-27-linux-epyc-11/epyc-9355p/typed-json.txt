@@ -1,0 +1,9 @@
+tpc:standard           json         rps= 363583  user=0.83us sys=4.58us per req  status=200:1454333 err=0
+tpc:typed              json         rps= 352946  user=0.78us sys=4.85us per req  status=200:1411786 err=0
+hyper                  json         rps= 344276  user=0.89us sys=4.89us per req  status=200:1377106 err=0
+tpc:typed              json         rps= 348354  user=0.82us sys=4.90us per req  status=200:1393417 err=0
+hyper                  json         rps= 335176  user=0.91us sys=5.04us per req  status=200:1340705 err=0
+tpc:standard           json         rps= 339684  user=0.82us sys=5.05us per req  status=200:1358736 err=0
+hyper                  json         rps= 331658  user=0.90us sys=5.09us per req  status=200:1326635 err=0
+tpc:standard           json         rps= 334899  user=0.84us sys=5.10us per req  status=200:1339599 err=0
+tpc:typed              json         rps= 355840  user=0.81us sys=4.81us per req  status=200:1423363 err=0

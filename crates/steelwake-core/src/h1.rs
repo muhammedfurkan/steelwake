@@ -45,7 +45,7 @@ use tokio::time::{Instant, Sleep};
 
 use crate::body::HttpBody;
 use crate::config::ServerConfig;
-use crate::fast::{BufferedHead, CallFuture, ConnService};
+use crate::fast::{BufferedHead, CallFuture, ConnService, Reply};
 
 /// Headers one request may carry on this path; more go to Hyper (which allows 100 by default).
 const MAX_HEADERS: usize = 64;
@@ -215,19 +215,13 @@ impl<'r> State<'r> {
             // The peer went away while the handler ran: the handler is dropped, as Hyper does.
             return Served::Stop(Outcome::Done);
         };
-        let (request_id, content_type) = call
-            .into_wire_fields()
-            .unwrap_or_else(|| (Arc::from(""), None));
+        let request_id = call.into_request_id().unwrap_or_else(|| Arc::from(""));
         let close = closing.load(Ordering::Relaxed);
         self.out.clear();
-        let body = match self.common_head.encode(
-            &mut self.out,
-            response,
-            is_head,
-            close,
-            &request_id,
-            content_type,
-        ) {
+        let encoded =
+            self.common_head
+                .encode_reply(&mut self.out, response, is_head, close, &request_id);
+        let body = match encoded {
             Encoded::Ready(body) => body,
             Encoded::Hyper(mut response) => {
                 if let Ok(value) = HeaderValue::from_str(&request_id) {
@@ -267,18 +261,14 @@ impl<'r> State<'r> {
     /// Runs the short path's future to the response, and watches the connection meanwhile: a peer that closes (or
     /// resets) while the handler is still running cancels it, so that closed connections cannot pin handlers. Bytes
     /// that arrive in the meantime (pipelined requests) are kept in the buffer. `None` means the peer is gone.
-    async fn answer_watching<IO>(
-        &mut self,
-        io: &mut IO,
-        call: &mut CallFuture,
-    ) -> Option<http::Response<HttpBody>>
+    async fn answer_watching<IO>(&mut self, io: &mut IO, call: &mut CallFuture) -> Option<Reply>
     where
         IO: AsyncRead + Unpin,
     {
         let mut call = Pin::new(call);
         let buf = &mut self.buf;
         std::future::poll_fn(|cx| {
-            if let Poll::Ready(outcome) = call.as_mut().poll(cx) {
+            if let Poll::Ready(outcome) = call.as_mut().poll_reply(cx) {
                 return Poll::Ready(match outcome {
                     Ok(response) => Some(response),
                     Err(never) => match never {},
@@ -654,6 +644,33 @@ struct CommonHead {
 }
 
 impl CommonHead {
+    fn encode_reply(
+        &mut self,
+        out: &mut Vec<u8>,
+        response: Reply,
+        is_head: bool,
+        close: bool,
+        request_id: &str,
+    ) -> Encoded {
+        match response {
+            Reply::Buffered(response) => match response.into_standard() {
+                Ok((status, kind, bytes)) => {
+                    self.write(
+                        out,
+                        status,
+                        kind.as_str().as_bytes(),
+                        bytes.len(),
+                        close,
+                        request_id,
+                    );
+                    Encoded::Ready(bytes)
+                }
+                Err(response) => self.encode(out, response.into_http(), is_head, close, request_id),
+            },
+            Reply::Http(response) => self.encode(out, response, is_head, close, request_id),
+        }
+    }
+
     fn encode(
         &mut self,
         out: &mut Vec<u8>,
@@ -661,28 +678,18 @@ impl CommonHead {
         is_head: bool,
         close: bool,
         request_id: &str,
-        kind: Option<crate::response::ContentType>,
     ) -> Encoded {
         let status = response.status();
-        let fallback = |mut response: http::Response<HttpBody>, out: &mut Vec<u8>| {
-            if let Some(kind) = kind {
-                response.headers_mut().insert(
-                    http::header::CONTENT_TYPE,
-                    HeaderValue::from_static(kind.as_str()),
-                );
-            }
-            encode(out, response, is_head, close, request_id)
+        let fallback =
+            |response, out: &mut Vec<u8>| encode(out, response, is_head, close, request_id);
+        let Some(mime) = response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .filter(|v| response.headers().len() == 1 && v.len() <= 128)
+        else {
+            return fallback(response, out);
         };
-        let mime = match kind {
-            Some(kind) => kind.as_str().as_bytes(),
-            None if response.headers().len() == 1 => {
-                match response.headers().get(http::header::CONTENT_TYPE) {
-                    Some(value) if value.len() <= 128 => value.as_bytes(),
-                    _ => return fallback(response, out),
-                }
-            }
-            None => return fallback(response, out),
-        };
+        let mime = mime.as_bytes();
         if is_head
             || status.is_informational()
             || status == StatusCode::NO_CONTENT
@@ -693,13 +700,32 @@ impl CommonHead {
         let Some(length) = response.body().buffered_len() else {
             return fallback(response, out);
         };
+        if status.canonical_reason().is_none() {
+            return fallback(response, out);
+        }
+        self.write(out, status, mime, length, close, request_id);
+        let (parts, body) = response.into_parts();
+        let bytes = match body.into_wire_body() {
+            Ok(bytes) => bytes,
+            Err(body) => return fallback(http::Response::from_parts(parts, body), out),
+        };
+        Encoded::Ready(bytes)
+    }
+
+    fn write(
+        &mut self,
+        out: &mut Vec<u8>,
+        status: StatusCode,
+        mime: &[u8],
+        length: usize,
+        close: bool,
+        request_id: &str,
+    ) {
         if self.status != Some(status)
             || self.length != length
             || &self.prefix[self.mime.clone()] != mime
         {
-            let Some(reason) = status.canonical_reason() else {
-                return fallback(response, out);
-            };
+            let reason = status.canonical_reason().unwrap_or_default();
             self.prefix.clear();
             self.prefix.extend_from_slice(b"HTTP/1.1 ");
             self.prefix.extend_from_slice(status.as_str().as_bytes());
@@ -715,11 +741,6 @@ impl CommonHead {
             self.status = Some(status);
             self.length = length;
         }
-        let (parts, body) = response.into_parts();
-        let bytes = match body.into_wire_body() {
-            Ok(bytes) => bytes,
-            Err(body) => return fallback(http::Response::from_parts(parts, body), out),
-        };
         out.extend_from_slice(&self.prefix);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(b"\r\n");
@@ -728,7 +749,6 @@ impl CommonHead {
             out.extend_from_slice(b"connection: close\r\n");
         }
         out.extend_from_slice(b"\r\n");
-        Encoded::Ready(bytes)
     }
 }
 
@@ -1197,8 +1217,7 @@ mod tests {
                 .headers_mut()
                 .insert(http::header::CONTENT_TYPE, HeaderValue::from_static(mime));
             let mut out = Vec::new();
-            let Encoded::Ready(actual) = cache.encode(&mut out, reply, false, false, id, None)
-            else {
+            let Encoded::Ready(actual) = cache.encode(&mut out, reply, false, false, id) else {
                 panic!("expected buffered response");
             };
             assert_eq!(&*actual, body.as_bytes());
@@ -1214,15 +1233,15 @@ mod tests {
     fn an_unusual_status_keeps_the_deferred_content_type_on_handover() {
         let mut cache = CommonHead::default();
         let mut out = Vec::new();
-        let reply = response(599, HttpBody::from("custom"));
-        let Encoded::Hyper(reply) = cache.encode(
-            &mut out,
-            reply,
-            false,
-            false,
-            "rid",
-            Some(crate::response::ContentType::Json),
-        ) else {
+        let response =
+            crate::response::IntoResponse::into_response(crate::response::Json("custom"))
+                .with_status(StatusCode::from_u16(599).unwrap());
+        let Err(response) = response.into_standard() else {
+            panic!("unusual status needs full HTTP encoding")
+        };
+        let Encoded::Hyper(reply) =
+            cache.encode(&mut out, response.into_http(), false, false, "rid")
+        else {
             panic!("unknown status reason goes to Hyper");
         };
         assert_eq!(
