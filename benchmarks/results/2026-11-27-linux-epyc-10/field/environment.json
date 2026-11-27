@@ -1,0 +1,61 @@
+{
+  "timestamp_utc": "2026-11-27T14:01:30Z",
+  "machine": {
+    "platform": "Linux-6.8.0-101-generic-x86_64-with-glibc2.39",
+    "kernel": "6.8.0-101-generic",
+    "cpu": "AMD EPYC-Rome Processor",
+    "logical_cpus": "16",
+    "memory_bytes": "32859312128",
+    "cpu_governor": "unavailable",
+    "virtualisation": "kvm",
+    "load_average_before": [
+      1.20947265625,
+      1.873046875,
+      3.2470703125
+    ],
+    "tcp": {
+      "core/somaxconn": "4096",
+      "ipv4/ip_local_port_range": "32768\t60999",
+      "ipv4/tcp_tw_reuse": "2"
+    },
+    "ulimit_n": "1024"
+  },
+  "power": "n/a (Linux server)",
+  "toolchain": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "node": "v24.20.0",
+    "go": "go version go1.22.2 linux/amd64"
+  },
+  "rust_crate_versions": {
+    "actix-web": "4.20.0",
+    "axum": "0.8.9",
+    "hyper": "1.13.0",
+    "serde_json": "1.0.154",
+    "steelwake": "0.0.0",
+    "steelwake-core": "0.0.0",
+    "tokio": "1.54.1"
+  },
+  "fastify_version": "5.12.8",
+  "fiber_version": "github.com/gofiber/fiber/v2 v2.52.16",
+  "parameters": {
+    "out": "/tmp/steelwake-round10.YYZmyObY/field",
+    "servers": "steelwake-tpc,hyper-tpc,hyper,axum,actix,fiber,fastify",
+    "runs": 5,
+    "port": 28081,
+    "workers": 2,
+    "connections": 96,
+    "loadgen_threads": 6,
+    "server_cpus": "8-9",
+    "loadgen_cpus": "10-15",
+    "duration": 4.0,
+    "warmup": 1.0,
+    "seed": 1
+  },
+  "caveats": [
+    "Server and load generator share one machine; CPUs pinned with taskset (server 8-9, load generator 10-15).",
+    "Closed loop: percentiles are service time under N concurrent keep-alive connections, not latency at a fixed arrival rate.",
+    "Rust servers use 2 workers. Fiber uses GOMAXPROCS=2. Fastify uses its single Node process.",
+    "Responses differ in headers (Steelwake adds x-request-id and date; see response_headers in raw.jsonl) and in error bodies (Steelwake: problem+json; others: empty).",
+    "Debug builds are not used: all Rust binaries are release (thin LTO, codegen-units=1)."
+  ]
+}

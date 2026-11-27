@@ -53,7 +53,43 @@ enum Repr {
     Empty,
     /// The bytes that are left to yield; an empty buffer is the end of the stream.
     Bytes(Bytes),
+    Json(crate::response::JsonBuffer),
     Boxed(UnsyncBoxBody<Bytes, BodyError>),
+}
+
+#[cfg(feature = "server")]
+pub(crate) enum WireBody {
+    Bytes(Bytes),
+    Json(crate::response::JsonBuffer),
+}
+
+#[cfg(feature = "server")]
+impl std::ops::Deref for WireBody {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Json(buf) => buf.as_ref(),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl From<WireBody> for HttpBody {
+    fn from(body: WireBody) -> Self {
+        match body {
+            WireBody::Bytes(bytes) => Self::from_bytes(bytes),
+            WireBody::Json(buf) => Self::from(buf),
+        }
+    }
+}
+
+impl From<crate::response::JsonBuffer> for HttpBody {
+    fn from(buf: crate::response::JsonBuffer) -> Self {
+        Self {
+            repr: Repr::Json(buf),
+        }
+    }
 }
 
 impl HttpBody {
@@ -74,7 +110,18 @@ impl HttpBody {
         match &self.repr {
             Repr::Empty => Some(0),
             Repr::Bytes(bytes) => Some(bytes.len()),
+            Repr::Json(buf) => Some(buf.as_ref().len()),
             Repr::Boxed(_) => None,
+        }
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn into_wire_body(self) -> Result<WireBody, Self> {
+        match self.repr {
+            Repr::Empty => Ok(WireBody::Bytes(Bytes::new())),
+            Repr::Bytes(bytes) => Ok(WireBody::Bytes(bytes)),
+            Repr::Json(buf) => Ok(WireBody::Json(buf)),
+            Repr::Boxed(_) => Err(self),
         }
     }
 
@@ -84,6 +131,7 @@ impl HttpBody {
         match self.repr {
             Repr::Empty => Ok(Bytes::new()),
             Repr::Bytes(bytes) => Ok(bytes),
+            Repr::Json(buf) => Ok(buf.into_bytes()),
             repr @ Repr::Boxed(_) => Err(Self { repr }),
         }
     }
@@ -175,6 +223,9 @@ impl Body for HttpBody {
             Repr::Bytes(bytes) => {
                 Poll::Ready((!bytes.is_empty()).then(|| Ok(Frame::data(std::mem::take(bytes)))))
             }
+            Repr::Json(buf) => {
+                Poll::Ready((!buf.as_ref().is_empty()).then(|| Ok(Frame::data(buf.take_bytes()))))
+            }
             Repr::Boxed(boxed) => Pin::new(boxed).poll_frame(cx),
         }
     }
@@ -183,6 +234,7 @@ impl Body for HttpBody {
         match &self.repr {
             Repr::Empty => true,
             Repr::Bytes(bytes) => bytes.is_empty(),
+            Repr::Json(buf) => buf.as_ref().is_empty(),
             Repr::Boxed(boxed) => boxed.is_end_stream(),
         }
     }
@@ -191,6 +243,7 @@ impl Body for HttpBody {
         match &self.repr {
             Repr::Empty => SizeHint::with_exact(0),
             Repr::Bytes(bytes) => SizeHint::with_exact(bytes.len() as u64),
+            Repr::Json(buf) => SizeHint::with_exact(buf.as_ref().len() as u64),
             Repr::Boxed(boxed) => boxed.size_hint(),
         }
     }

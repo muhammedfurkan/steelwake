@@ -130,6 +130,7 @@ pin_project! {
             work: Guarded<BoxFuture<'static, Response>>,
             admission: Admission,
             request_id: Arc<str>,
+            content_type: Option<crate::response::ContentType>,
             span: tracing::Span,
             is_head: bool,
             started: Option<Instant>,
@@ -140,6 +141,7 @@ pin_project! {
         Unrouted {
             response: Option<http::Response<HttpBody>>,
             request_id: Arc<str>,
+            content_type: Option<crate::response::ContentType>,
         },
         /// Anything else: the general pipeline.
         General {
@@ -360,6 +362,7 @@ impl ConnService {
                             is_head,
                             started,
                             defer_id,
+                            content_type: None,
                         });
                     }
                 }
@@ -371,7 +374,9 @@ impl ConnService {
                     let client_id = input.request_id();
                     let (request_id, span, started) = begin(inner, input.method(), client_id);
                     let _entered = span.enter();
-                    let response = response.render(&request_id, config);
+                    let mut response = response.render(&request_id, config);
+                    let content_type =
+                        response.take_content_type(defer_id, *input.method() == Method::HEAD);
                     return Ok(CallFuture::Unrouted {
                         response: Some(complete(
                             response,
@@ -383,6 +388,7 @@ impl ConnService {
                             defer_id,
                         )),
                         request_id,
+                        content_type,
                     });
                 }
                 Lookup::Unrouted(_) => {}
@@ -419,9 +425,20 @@ fn begin(
 
 impl CallFuture {
     /// The ID of the request, for a future of the short path (the general pipeline owns its own).
-    pub(crate) fn into_request_id(self) -> Option<Arc<str>> {
+    pub(crate) fn into_wire_fields(
+        self,
+    ) -> Option<(Arc<str>, Option<crate::response::ContentType>)> {
         match self {
-            Self::Fast { request_id, .. } | Self::Unrouted { request_id, .. } => Some(request_id),
+            Self::Fast {
+                request_id,
+                content_type,
+                ..
+            }
+            | Self::Unrouted {
+                request_id,
+                content_type,
+                ..
+            } => Some((request_id, content_type)),
             Self::General { .. } => None,
         }
     }
@@ -449,6 +466,7 @@ impl Future for CallFuture {
                 is_head,
                 started,
                 defer_id,
+                content_type,
             } => {
                 // The span stays entered for the whole poll: the handler's events, error rendering and the
                 // completion event all belong to the request.
@@ -465,7 +483,8 @@ impl Future for CallFuture {
                     }
                     Guard::Elapsed => AppError::deadline_exceeded().into_response(),
                 };
-                let response = render(response, request_id, &admission.0.app.inner.config);
+                let mut response = render(response, request_id, &admission.0.app.inner.config);
+                *content_type = response.take_content_type(*defer_id, *is_head);
                 Poll::Ready(Ok(complete(
                     response, request_id, *is_head, None, span, *started, *defer_id,
                 )))

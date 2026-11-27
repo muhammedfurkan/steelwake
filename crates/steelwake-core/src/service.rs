@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use http::header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE};
+use http::header::{ALLOW, CONTENT_LENGTH};
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
 use http_body::Body;
@@ -172,22 +172,7 @@ pub(crate) fn render(mut response: Response, request_id: &str, config: &ServerCo
             );
         }
         let body = error.render_body(request_id, config.expose_error_causes);
-        let status = error.status();
-        let inner = response.parts_mut();
-        *inner.status_mut() = status;
-        // The error owns its extra headers (Allow, Retry-After, WWW-Authenticate, ...): move the map instead of
-        // cloning it and copying it over. Replacing the response's map also drops whatever it held, as `clear` did.
-        let headers = inner.headers_mut();
-        *headers = error.take_headers();
-        if headers.is_empty() {
-            *headers = crate::response::single_content_type("application/problem+json");
-        } else {
-            headers.insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("application/problem+json"),
-            );
-        }
-        *inner.body_mut() = HttpBody::from_bytes(body);
+        response.set_problem(error.status(), error.take_headers(), body);
     }
     response
 }
@@ -223,8 +208,8 @@ impl Unrouted {
                     std::sync::LazyLock::new(|| AppError::not_found(NO_ROUTE));
                 tracing::debug!(request_id = %id, code = MISSING.code(), status = 404u16, "request rejected");
                 Response::typed(
-                    HttpBody::from_bytes(MISSING.render_body(id, config.expose_error_causes)),
-                    "application/problem+json",
+                    HttpBody::from(MISSING.render_body(id, config.expose_error_causes)),
+                    crate::response::ContentType::Problem,
                 )
                 .with_status(StatusCode::NOT_FOUND)
             }
