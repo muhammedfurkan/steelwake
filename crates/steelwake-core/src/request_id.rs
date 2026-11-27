@@ -69,6 +69,12 @@ pub(crate) fn from_headers(headers: &HeaderMap) -> Option<Arc<str>> {
     is_valid(value).then(|| Arc::from(value))
 }
 
+/// [`from_headers`] for the raw value of the header.
+pub(crate) fn from_value(value: &[u8]) -> Option<Arc<str>> {
+    let value = std::str::from_utf8(value).ok()?;
+    is_valid(value).then(|| Arc::from(value))
+}
+
 fn is_valid(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LEN

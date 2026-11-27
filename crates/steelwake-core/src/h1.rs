@@ -26,14 +26,14 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::{Pin, pin};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
 use http::header::{
-    CONNECTION, CONTENT_LENGTH, DATE, EXPECT, HeaderName, HeaderValue, TRANSFER_ENCODING, UPGRADE,
+    CONNECTION, CONTENT_LENGTH, DATE, HeaderName, HeaderValue, TRANSFER_ENCODING, UPGRADE,
 };
 use http::{HeaderMap, Method, StatusCode, Uri, Version};
 use hyper::body::Incoming;
@@ -43,7 +43,8 @@ use tokio::time::{Instant, Sleep};
 
 use crate::body::HttpBody;
 use crate::config::ServerConfig;
-use crate::fast::{CallFuture, ConnService};
+use crate::context::LazyHead;
+use crate::fast::{CallFuture, ConnService, Lazy};
 
 /// Headers one request may carry on this path; more go to Hyper (which allows 100 by default).
 const MAX_HEADERS: usize = 64;
@@ -162,6 +163,7 @@ impl State {
             parts,
             head_len,
             body_len,
+            lazy,
         } = parsed;
         let consumed = head_len + body_len;
         let body = if body_len == 0 {
@@ -172,18 +174,25 @@ impl State {
         // The request is complete: its time limit is met.
         self.deadline.finish();
         let is_head = parts.method == Method::HEAD;
-        let Ok(call) = service.try_fast(parts, body) else {
+        let Ok(call) = service.try_fast(parts, body, Some(lazy)) else {
             return Served::Stop(handover(data, None));
         };
+        // The short path leaves the request-ID header to the transport (see `crate::service::complete`).
+        let request_id = call.request_id().cloned().unwrap_or_else(|| Arc::from(""));
         let Some(response) = self.answer_watching(io, call).await else {
             // The peer went away while the handler ran: the handler is dropped, as Hyper does.
             return Served::Stop(Outcome::Done);
         };
         let close = closing.load(Ordering::Relaxed);
         self.out.clear();
-        let body = match encode(&mut self.out, response, is_head, close) {
+        let body = match encode(&mut self.out, response, is_head, close, &request_id) {
             Encoded::Ready(body) => body,
-            Encoded::Hyper(response) => {
+            Encoded::Hyper(mut response) => {
+                if let Ok(value) = HeaderValue::from_str(&request_id) {
+                    response
+                        .headers_mut()
+                        .insert(crate::request_id::HEADER_NAME, value);
+                }
                 return Served::Stop(handover(self.unread_after(&data, 0), Some(response)));
             }
         };
@@ -336,9 +345,11 @@ impl HeaderDeadline {
 
 /// A request head the loop accepts, as `http` types.
 struct Parsed {
+    /// Method, URI and version; the header map is empty, see [`Lazy`].
     parts: http::request::Parts,
     head_len: usize,
     body_len: usize,
+    lazy: Lazy,
 }
 
 // The large variant is the one almost every request takes, so boxing it would add an allocation per request to
@@ -379,16 +390,15 @@ fn parse_head(data: &Bytes, config: &ServerConfig) -> Head {
         return Head::Unsupported;
     };
 
-    let mut headers = HeaderMap::with_capacity(request.headers.len());
+    // The header map is not built here: most handlers never read a header. Only what the loop and the body extractors
+    // need is taken from the headers, and the head's bytes are kept to build the map from if it is asked for. Header
+    // names and values have been checked by `httparse` against the same character classes `http` uses.
     let mut body_len = None;
+    let mut client_id = None;
+    let mut content_type = None;
     for header in request.headers.iter() {
-        let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(header.name.as_bytes()),
-            HeaderValue::from_maybe_shared(data.slice_ref(header.value)),
-        ) else {
-            return Head::Unsupported;
-        };
-        if name == CONTENT_LENGTH {
+        let name = header.name.as_bytes();
+        if name.eq_ignore_ascii_case(b"content-length") {
             match (body_len, content_length(header.value)) {
                 (None, Some(len)) if len <= BODY_PREREAD_LIMIT.min(config.max_body_bytes) => {
                     body_len = Some(len);
@@ -396,27 +406,63 @@ fn parse_head(data: &Bytes, config: &ServerConfig) -> Head {
                 // Repeated, malformed, or a body for Hyper to stream and to limit.
                 _ => return Head::Unsupported,
             }
-        } else if name == TRANSFER_ENCODING
-            || name == EXPECT
-            || name == UPGRADE
-            || (name == CONNECTION && !value.as_bytes().eq_ignore_ascii_case(b"keep-alive"))
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding")
+            || name.eq_ignore_ascii_case(b"expect")
+            || name.eq_ignore_ascii_case(b"upgrade")
+            || (name.eq_ignore_ascii_case(b"connection")
+                && !header.value.eq_ignore_ascii_case(b"keep-alive"))
         {
             return Head::Unsupported;
+        } else if name.eq_ignore_ascii_case(b"content-type") {
+            content_type.get_or_insert(header.value);
+        } else if name.eq_ignore_ascii_case(b"x-request-id") {
+            client_id.get_or_insert(header.value);
         }
-        headers.append(name, value);
     }
+    let json = content_type
+        .filter(|value| value.iter().all(|&b| b == b'\t' || (32..127).contains(&b)))
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .is_some_and(crate::context::is_json_media_type);
+    let lazy = Lazy {
+        head: LazyHead {
+            head: data.slice(..head_len),
+            content_length: body_len.and_then(|len| u32::try_from(len).ok()),
+            json,
+        },
+        request_id: client_id.and_then(crate::request_id::from_value),
+    };
 
     let mut request = http::Request::new(());
     *request.method_mut() = method;
     *request.uri_mut() = uri;
     *request.version_mut() = Version::HTTP_11;
-    *request.headers_mut() = headers;
     let (parts, ()) = request.into_parts();
     Head::Complete(Parsed {
         parts,
         head_len,
         body_len: body_len.unwrap_or(0),
+        lazy,
     })
+}
+
+/// The header map of a request head that [`parse_head`] accepted, built when a handler first asks for it.
+pub(crate) fn build_headers(head: &Bytes) -> HeaderMap {
+    let mut raw = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut raw);
+    let mut headers = HeaderMap::new();
+    if request.parse(head).is_ok() {
+        headers.reserve(request.headers.len());
+        for header in request.headers.iter() {
+            // Both were accepted when the head was parsed; a header that is not is left out rather than guessed at.
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(header.name.as_bytes()),
+                HeaderValue::from_maybe_shared(head.slice_ref(header.value)),
+            ) {
+                headers.append(name, value);
+            }
+        }
+    }
+    headers
 }
 
 /// A `Content-Length` value: digits only, and small enough to be a length.
@@ -442,6 +488,7 @@ fn encode(
     response: http::Response<HttpBody>,
     is_head: bool,
     close: bool,
+    request_id: &str,
 ) -> Encoded {
     let (parts, body) = response.into_parts();
     let status = parts.status;
@@ -467,6 +514,9 @@ fn encode(
             has_length = true;
         } else if *name == DATE {
             has_date = true;
+        } else if *name == crate::request_id::HEADER_NAME {
+            // The request's ID replaces whatever a handler put under this name; it is written below.
+            continue;
         } else if *name == TRANSFER_ENCODING || *name == CONNECTION || *name == UPGRADE {
             out.clear();
             return Encoded::Hyper(http::Response::from_parts(
@@ -502,6 +552,9 @@ fn encode(
             HttpBody::from_bytes(bytes),
         ));
     }
+    out.extend_from_slice(b"x-request-id: ");
+    out.extend_from_slice(request_id.as_bytes());
+    out.extend_from_slice(b"\r\n");
     if !bodiless && !is_head && !has_length {
         out.extend_from_slice(b"content-length: ");
         write_decimal(out, bytes.len() as u64);
@@ -792,8 +845,13 @@ mod tests {
         assert_eq!(parsed.parts.uri.query(), Some("x=1"));
         assert_eq!(parsed.parts.version, Version::HTTP_11);
         assert_eq!(parsed.body_len, 7);
-        assert_eq!(parsed.parts.headers.get_all("x-multi").iter().count(), 2);
-        assert_eq!(parsed.parts.headers.get("host").unwrap(), "t");
+        // The map is not built by the parser; it is built from the kept head.
+        assert!(parsed.parts.headers.is_empty());
+        let headers = build_headers(&parsed.lazy.head.head);
+        assert_eq!(headers.get_all("x-multi").iter().count(), 2);
+        assert_eq!(headers.get("host").unwrap(), "t");
+        assert_eq!(headers.len(), 5);
+        assert_eq!(parsed.lazy.head.content_length, Some(7));
         assert!(parsed.parts.extensions.is_empty());
         let without = complete("GET / HTTP/1.1\r\n\r\n");
         assert_eq!((without.head_len, without.body_len), (18, 0));
@@ -868,25 +926,104 @@ mod tests {
         reply
             .headers_mut()
             .append("x-two", HeaderValue::from_static("b"));
-        let Encoded::Ready(body) = encode(&mut out, reply, false, false) else {
+        let Encoded::Ready(body) = encode(&mut out, reply, false, false, "rid") else {
             panic!("a buffered response is written here");
         };
         assert_eq!(body, "pong");
         let text = head_text(&out);
         assert!(text.starts_with(
-            "HTTP/1.1 200 OK\r\nx-one: 1\r\nx-two: a\r\nx-two: b\r\ncontent-length: 4\r\ndate: "
+            "HTTP/1.1 200 OK\r\nx-one: 1\r\nx-two: a\r\nx-two: b\r\nx-request-id: rid\r\ncontent-length: 4\r\ndate: "
         ));
         assert!(text.ends_with(" GMT\r\n\r\n"), "{text:?}");
         assert!(!text.contains("connection"));
 
         // The server wants the connection closed after this one.
         out.clear();
-        let Encoded::Ready(_) = encode(&mut out, response(200, HttpBody::empty()), false, true)
-        else {
+        let Encoded::Ready(_) = encode(
+            &mut out,
+            response(200, HttpBody::empty()),
+            false,
+            true,
+            "rid",
+        ) else {
             panic!("an empty response is written here");
         };
         let text = head_text(&out);
         assert!(text.contains("content-length: 0\r\n") && text.contains("connection: close\r\n"));
+    }
+
+    #[test]
+    fn the_request_id_header_is_the_requests_and_replaces_the_handlers() {
+        let mut out = Vec::new();
+        let mut reply = response(200, HttpBody::from("x"));
+        reply
+            .headers_mut()
+            .insert("x-request-id", HeaderValue::from_static("from-handler"));
+        assert!(matches!(
+            encode(&mut out, reply, false, false, "rid-1"),
+            Encoded::Ready(_)
+        ));
+        let text = head_text(&out);
+        assert_eq!(text.matches("x-request-id").count(), 1, "{text:?}");
+        assert!(text.contains("x-request-id: rid-1\r\n"));
+    }
+
+    #[test]
+    fn the_headers_a_request_gets_when_asked_for_are_the_ones_on_the_wire() {
+        let request = "GET /a?b=1 HTTP/1.1\r\nHost: t\r\nX-Custom-Thing: 1\r\nAccept: */*\r\nContent-Type: Application/Vnd.Api+JSON; charset=utf-8\r\nX-Request-Id: client-7\r\nX-Empty:\r\n\r\n";
+        let parsed = complete(request);
+        assert!(
+            parsed.lazy.head.json,
+            "an `application/*+json` type, whatever its case, is JSON"
+        );
+        assert_eq!(parsed.lazy.request_id.as_deref(), Some("client-7"));
+        let headers = build_headers(&parsed.lazy.head.head);
+        let seen: Vec<_> = headers
+            .iter()
+            .map(|(n, v)| (n.as_str().to_owned(), v.to_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(seen.len(), 6);
+        assert!(seen.contains(&("x-custom-thing".into(), "1".into())));
+        assert!(seen.contains(&("x-empty".into(), String::new())));
+        // Not JSON, or not valid as an ID: no hint.
+        let plain = complete(
+            "GET / HTTP/1.1\r\nContent-Type: text/plain\r\nX-Request-Id: not valid!\r\n\r\n",
+        );
+        assert!(!plain.lazy.head.json && plain.lazy.request_id.is_none());
+        // The first of two `Content-Type` headers decides, as `HeaderMap::get` does.
+        let two = complete(
+            "GET / HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Type: application/json\r\n\r\n",
+        );
+        assert!(!two.lazy.head.json);
+    }
+
+    #[test]
+    fn what_httparse_accepts_as_a_header_name_or_value_http_accepts_too() {
+        // The header map is built after the request was accepted, so the two parsers must not disagree.
+        for byte in 0u8..=255 {
+            for line in [
+                [b"GET / HTTP/1.1\r\nx".as_slice(), &[byte], b": v\r\n\r\n"].concat(),
+                [b"GET / HTTP/1.1\r\nx: v".as_slice(), &[byte], b"w\r\n\r\n"].concat(),
+            ] {
+                let mut raw = [httparse::EMPTY_HEADER; 4];
+                let mut request = httparse::Request::new(&mut raw);
+                if request
+                    .parse(&line)
+                    .is_ok_and(|status| status.is_complete())
+                {
+                    for header in request.headers.iter() {
+                        assert!(
+                            HeaderName::from_bytes(header.name.as_bytes()).is_ok(),
+                            "byte {byte:#x}"
+                        );
+                        assert!(
+                            HeaderValue::from_bytes(header.value).is_ok(),
+                            "byte {byte:#x}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -901,7 +1038,7 @@ mod tests {
             HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
         );
         assert!(matches!(
-            encode(&mut out, reply, false, false),
+            encode(&mut out, reply, false, false, "rid"),
             Encoded::Ready(_)
         ));
         let text = head_text(&out);
@@ -916,7 +1053,7 @@ mod tests {
         let streamed = response(200, HttpBody::new(StreamBody::new(stream)));
         let mut out = Vec::new();
         assert!(matches!(
-            encode(&mut out, streamed, false, false),
+            encode(&mut out, streamed, false, false, "rid"),
             Encoded::Hyper(_)
         ));
         assert!(out.is_empty());
@@ -926,7 +1063,7 @@ mod tests {
             reply
                 .headers_mut()
                 .insert(name, HeaderValue::from_static("x"));
-            let Encoded::Hyper(back) = encode(&mut out, reply, false, false) else {
+            let Encoded::Hyper(back) = encode(&mut out, reply, false, false, "rid") else {
                 panic!("a handler-set framing header is Hyper's business");
             };
             assert!(out.is_empty(), "nothing is left in the buffer");
@@ -935,7 +1072,13 @@ mod tests {
         }
         for status in [100, 101, 299] {
             assert!(matches!(
-                encode(&mut out, response(status, HttpBody::empty()), false, false),
+                encode(
+                    &mut out,
+                    response(status, HttpBody::empty()),
+                    false,
+                    false,
+                    "rid"
+                ),
                 Encoded::Hyper(_)
             ));
         }
@@ -954,7 +1097,7 @@ mod tests {
             reply
                 .headers_mut()
                 .insert(CONTENT_LENGTH, HeaderValue::from_str(declared).unwrap());
-            let encoded = encode(&mut out, reply, false, false);
+            let encoded = encode(&mut out, reply, false, false, "rid");
             assert_eq!(
                 matches!(encoded, Encoded::Ready(_)),
                 ready,
@@ -971,14 +1114,26 @@ mod tests {
     fn bodiless_statuses_and_head_follow_the_framing_rules() {
         let mut out = Vec::new();
         assert!(matches!(
-            encode(&mut out, response(204, HttpBody::empty()), false, false),
+            encode(
+                &mut out,
+                response(204, HttpBody::empty()),
+                false,
+                false,
+                "rid"
+            ),
             Encoded::Ready(_)
         ));
         assert!(!head_text(&out).contains("content-length"));
         // A 204 with a body, or with a length, is not something to write as it is.
         out.clear();
         assert!(matches!(
-            encode(&mut out, response(204, HttpBody::from("x")), false, false),
+            encode(
+                &mut out,
+                response(204, HttpBody::from("x")),
+                false,
+                false,
+                "rid"
+            ),
             Encoded::Hyper(_)
         ));
         let mut sized = response(304, HttpBody::empty());
@@ -986,7 +1141,7 @@ mod tests {
             .headers_mut()
             .insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
         assert!(matches!(
-            encode(&mut out, sized, false, false),
+            encode(&mut out, sized, false, false, "rid"),
             Encoded::Hyper(_)
         ));
 
@@ -995,13 +1150,19 @@ mod tests {
         head.headers_mut()
             .insert(CONTENT_LENGTH, HeaderValue::from_static("12"));
         out.clear();
-        let Encoded::Ready(body) = encode(&mut out, head, true, false) else {
+        let Encoded::Ready(body) = encode(&mut out, head, true, false, "rid") else {
             panic!("HEAD with a length is written here");
         };
         assert!(body.is_empty());
         assert_eq!(head_text(&out).matches("content-length: 12").count(), 1);
         assert!(matches!(
-            encode(&mut out, response(200, HttpBody::empty()), true, false),
+            encode(
+                &mut out,
+                response(200, HttpBody::empty()),
+                true,
+                false,
+                "rid"
+            ),
             Encoded::Hyper(_)
         ));
     }

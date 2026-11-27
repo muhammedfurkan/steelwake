@@ -43,3 +43,4 @@ Aşağıdaki sayfalar yalnızca İngilizce olarak var. Bağlantılar İngilizce 
 * [ADR 0027 — Request-path performance](../adr/0027-request-path-performance.html)
 * [ADR 0028 — Error path, connection state and what did not help](../adr/0028-error-path-and-connection-state.html)
 * [ADR 0029 — HTTP/1.1 connection loop with Hyper as the fallback](../adr/0029-http1-connection-loop.html)
+* [ADR 0030 — Request headers built on demand](../adr/0030-lazy-request-headers.html)

@@ -224,12 +224,17 @@ pub(crate) fn complete(
     observed: Option<Observed>,
     span: &tracing::Span,
     started: Option<Instant>,
+    defer_request_id: bool,
 ) -> http::Response<HttpBody> {
     let mut http_response = response.into_http();
-    if let Ok(value) = HeaderValue::from_str(request_id) {
-        http_response
-            .headers_mut()
-            .insert(request_id::HEADER_NAME, value);
+    // A transport that writes the response itself puts the request-ID header on the wire without it passing through
+    // the header map (see `crate::h1`).
+    if !defer_request_id {
+        if let Ok(value) = HeaderValue::from_str(request_id) {
+            http_response
+                .headers_mut()
+                .insert(request_id::HEADER_NAME, value);
+        }
     }
     if is_head {
         // Keep the length the GET representation would have, drop the body.
@@ -544,6 +549,7 @@ impl AppService {
             Some(observed),
             &span,
             Some(started),
+            false,
         )
     }
 

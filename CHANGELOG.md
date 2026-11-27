@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
   four-digit group ids and then signals every process of the user. It is now `kill -s KILL -- -<pgid>`, with a regression test.
 
 ### Changed
+* Request headers are built on first access and the request-ID response header is written by the connection loop (ADR 0030): 0.1–0.5 µs less user CPU per request in
+  thread-per-core mode on every route; thread-per-core Steelwake is 1.01–1.18× of the multi-threaded raw Hyper and ahead of Axum everywhere, still 0.92–1.01× of a bare thread-per-core Hyper
+  on five routes (`benchmarks/results/2026-11-27-linux-epyc-5/`); not a promise.
 * HTTP/1.1 connection loop (ADR 0029): a small loop on `httparse` serves the plain request itself (head, small body, buffered response) and hands everything
   else to Hyper unchanged, together with the bytes already read; a response only Hyper can write is written by Hyper with the handler having run once. On the CPU-pinned Linux VM,
   server-bound, Steelwake in thread-per-core mode is 1.05–1.28× of the multi-threaded raw Hyper (ahead on every route) and ahead of Axum on every route in both runtimes;

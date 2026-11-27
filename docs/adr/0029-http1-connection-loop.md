@@ -91,3 +91,4 @@ standard setup shows every server within a few percent of each other. Raw data: 
 * A client that sends the head of a request with a body in a separate segment is still served by the loop (the body is waited for up to 32 KiB). A request
   with a larger body, or any request using an unusual feature, moves its connection to Hyper for the rest of its life: correct, but not faster than before.
 * No public API changed. There is deliberately no configuration switch: the fallback is part of the design, not an option.
+* The next round, [ADR 0030](0030-lazy-request-headers.md), builds the request header map on demand and lets the loop write the request-ID header.

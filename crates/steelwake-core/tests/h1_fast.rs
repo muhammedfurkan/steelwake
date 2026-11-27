@@ -51,6 +51,22 @@ fn app(config: ServerConfig) -> App {
         ))))
     })
     .unwrap();
+    // Reads headers, so the request's header map has to be built from the raw head.
+    app.get("/headers", |ctx: Context| async move {
+        let headers = ctx.headers();
+        let mut names: Vec<String> = headers
+            .iter()
+            .map(|(name, value)| format!("{}={}", name, value.to_str().unwrap_or("?")))
+            .collect();
+        names.sort();
+        names.join(";")
+    })
+    .unwrap();
+    app.post(
+        "/echo-json",
+        |Body(value): Body<serde_json::Value>| async move { Json(value) },
+    )
+    .unwrap();
     app.get("/nap", || async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         "nap"
@@ -558,5 +574,97 @@ async fn requests_pipelined_while_a_handler_waits_are_not_lost() {
     client.send(&PING[10..]).await;
     assert_eq!(client.answer().await.unwrap().text(), "nap");
     assert_eq!(client.answer().await.unwrap().text(), "pong");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn headers_are_available_to_handlers_although_the_loop_never_built_the_map() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    client
+        .send(
+            b"GET /headers HTTP/1.1\r\nHost: t\r\nX-One: 1\r\nx-two: a\r\nX-Two: b\r\nX-Empty:\r\nAccept: */*\r\n\r\n",
+        )
+        .await;
+    let answer = client.answer().await.unwrap();
+    assert_eq!(
+        answer.text(),
+        "accept=*/*;host=t;x-empty=;x-one=1;x-two=a;x-two=b"
+    );
+    // The client's request ID is echoed, the generated one is a fresh 32 digits, and a bad one is replaced.
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: t\r\nX-Request-Id: client-9\r\n\r\n")
+        .await;
+    assert_eq!(
+        client.answer().await.unwrap().header("x-request-id"),
+        Some("client-9")
+    );
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: t\r\nX-Request-Id: bad id!\r\n\r\n")
+        .await;
+    let generated = client.answer().await.unwrap();
+    assert!(
+        generated
+            .header("x-request-id")
+            .is_some_and(|id| id.len() == 32)
+    );
+    // 404 and a handler error carry it too, exactly once.
+    client
+        .send(b"GET /nope HTTP/1.1\r\nHost: t\r\nX-Request-Id: nf-1\r\n\r\n")
+        .await;
+    let not_found = client.answer().await.unwrap();
+    assert_eq!(not_found.status, 404);
+    assert_eq!(
+        not_found
+            .headers
+            .iter()
+            .filter(|(n, _)| n == "x-request-id")
+            .count(),
+        1
+    );
+    assert!(
+        not_found.text().contains("nf-1"),
+        "the problem document names the request"
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn json_bodies_are_checked_against_the_content_type_and_length_without_the_header_map() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    let body = r#"{"a":[1,2]}"#;
+    for (content_type, status) in [
+        ("application/json", 200),
+        ("Application/JSON; charset=utf-8", 200),
+        ("application/vnd.api+json", 200),
+        ("text/plain", 415),
+    ] {
+        client
+            .send(
+                format!(
+                    "POST /echo-json HTTP/1.1\r\nHost: t\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await;
+        assert_eq!(
+            client.answer().await.unwrap().status,
+            status,
+            "{content_type}"
+        );
+    }
+    // No content type at all.
+    client
+        .send(
+            format!(
+                "POST /echo-json HTTP/1.1\r\nHost: t\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await;
+    assert_eq!(client.answer().await.unwrap().status, 415);
     server.shutdown().await.unwrap();
 }

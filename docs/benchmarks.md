@@ -170,3 +170,25 @@ the 5 % limit, and part of that is behaviour: a problem document with the reques
 in thread-per-core mode, matches or beats Actix on five of six routes in that mode, and is still a few percent behind the best configuration measured, a bare thread-per-core Hyper. The default runtime is at 0.93–1.09× of Hyper. These are one machine's medians of five runs with the usual
 caveats above; the intervals of neighbouring servers overlap on several routes (see the raw data).
 Data and environment: `benchmarks/results/2026-11-27-linux-epyc-4/` (`standard/`, `server-bound/`).
+
+
+### After building request headers on demand (ADR 0030)
+
+Same VM and protocol, server-bound setup only (2 server workers on 2 pinned vCPUs, 6 load-generator threads, 96 connections; median of 5 runs of 8 s; quotient to the
+multi-threaded raw Hyper), after [ADR 0030](adr/0030-lazy-request-headers.md): the request header map is built when a handler asks for it, and the transport writes the request-ID header.
+
+![Requests per second by route and framework on Linux, after ADR 0030](assets/benchmarks-throughput-linux5.svg)
+
+| Server | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (hand-routed) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.14× | 1.17× | 1.18× | 1.09× | 1.15× | 1.09× |
+| Axum 0.8 | 0.91× | 0.81× | 0.81× | 0.86× | 0.89× | 0.87× |
+| Actix Web 4.20 | 1.12× | 1.07× | 1.01× | 1.03× | 0.99× | 1.05× |
+| **Steelwake** | 1.06× | 1.03× | 1.02× | 1.09× | 0.90× | 0.91× |
+| **Steelwake, thread-per-core** | 1.15× | 1.10× | 1.15× | 1.18× | 1.05× | 1.01× |
+
+User CPU per request fell by 0.08–0.52 µs on every route in thread-per-core mode (ADR 0030 has the table). The throughput medians of separate runs on this shared machine
+differ by a few percent, so compare the CPU figures first. Steelwake is ahead of Axum on every route in both runtimes and, in thread-per-core mode, ahead of the multi-threaded raw Hyper on all six; against a bare
+thread-per-core Hyper it is at 0.92–1.01× on five routes and 1.08× on one, so **the goal of beating every configuration is still not met**; the error routes (`422`, `404`) trail most. Data and environment:
+`benchmarks/results/2026-11-27-linux-epyc-5/server-bound/`.

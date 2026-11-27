@@ -36,6 +36,25 @@ pub struct RequestHead {
     pub(crate) conn: Option<Arc<ConnInfo>>,
     /// The map [`RequestHead::extensions`] built from `conn` for a shared reference.
     merged: OnceLock<Extensions>,
+    /// The raw request head, when `parts.headers` has not been built from it (it is then empty). The network server's
+    /// connection loop leaves the header map unbuilt: most handlers never read a header, and the map costs
+    /// allocations and a hash insert per header. It is built from these bytes on the first access of
+    /// [`RequestHead::headers`].
+    pub(crate) lazy: Option<LazyHead>,
+    /// The map [`RequestHead::headers`] built from `lazy`.
+    built_headers: OnceLock<Box<HeaderMap>>,
+}
+
+/// The raw head of a request whose header map has not been built, and what the body extractors need to know about its
+/// headers without building it.
+#[derive(Debug)]
+pub(crate) struct LazyHead {
+    /// The request head as received, request line and headers.
+    pub(crate) head: bytes::Bytes,
+    /// The first `Content-Length`, if it parses.
+    pub(crate) content_length: Option<u32>,
+    /// Whether the first `Content-Type` is a JSON type.
+    pub(crate) json: bool,
 }
 
 /// Without the network server there is no connection to describe: this type has no values, so `conn` is always `None`.
@@ -65,6 +84,32 @@ impl RequestHead {
             request_id,
             conn: None,
             merged: OnceLock::new(),
+            lazy: None,
+            built_headers: OnceLock::new(),
+        }
+    }
+
+    /// This head's headers are the ones in `head` (the raw request head), and are built when first looked at.
+    #[cfg(feature = "server")]
+    pub(crate) fn with_lazy_headers(mut self, lazy: LazyHead) -> Self {
+        debug_assert!(self.parts.headers.is_empty());
+        self.lazy = Some(lazy);
+        self
+    }
+
+    /// The declared `Content-Length`, without building the header map when it is not built.
+    fn declared_length(&self) -> Option<u64> {
+        match &self.lazy {
+            Some(lazy) => lazy.content_length.map(u64::from),
+            None => declared_length(&self.parts.headers),
+        }
+    }
+
+    /// Whether the content type is a JSON type, without building the header map when it is not built.
+    fn has_json_content_type(&self) -> bool {
+        match &self.lazy {
+            Some(lazy) => lazy.json,
+            None => is_json_content_type(&self.parts.headers),
         }
     }
 
@@ -107,6 +152,12 @@ impl RequestHead {
 
     /// The request headers.
     pub fn headers(&self) -> &HeaderMap {
+        #[cfg(feature = "server")]
+        if let Some(lazy) = &self.lazy {
+            return self
+                .built_headers
+                .get_or_init(|| Box::new(crate::h1::build_headers(&lazy.head)));
+        }
         &self.parts.headers
     }
 
@@ -272,7 +323,7 @@ impl Context {
     /// `BODY_ALREADY_CONSUMED` when the body was already taken, and `BODY_READ_FAILED` when reading fails.
     pub async fn bytes(&mut self) -> Result<Bytes> {
         let limit = self.head.config().max_body_bytes;
-        reject_declared_oversize(&self.head.parts.headers, limit)?;
+        reject_declared_oversize(self.head.declared_length(), limit)?;
         self.take_body()?.read_to_bytes(limit).await
     }
 
@@ -286,11 +337,11 @@ impl Context {
     /// Returns `415` for a non-JSON content type, `413` past the JSON limit, `400` for malformed JSON,
     /// `422` when the JSON does not match `T`, and `BODY_ALREADY_CONSUMED` when the body was already taken.
     pub async fn json<T: DeserializeOwned>(&mut self) -> Result<T> {
-        if !is_json_content_type(&self.head.parts.headers) {
+        if !self.head.has_json_content_type() {
             return Err(AppError::unsupported_media_type("application/json"));
         }
         let limit = self.head.config().json_limit();
-        reject_declared_oversize(&self.head.parts.headers, limit)?;
+        reject_declared_oversize(self.head.declared_length(), limit)?;
         let bytes = self.take_body()?.read_to_bytes(limit).await?;
         serde_json::from_slice(&bytes).map_err(|err| {
             use serde_json::error::Category;
@@ -311,22 +362,31 @@ impl Context {
 }
 
 /// Rejects a declared `Content-Length` over `limit` before reading anything.
-fn reject_declared_oversize(headers: &HeaderMap, limit: usize) -> Result<()> {
-    let declared = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
+fn reject_declared_oversize(declared: Option<u64>, limit: usize) -> Result<()> {
     match declared {
         Some(len) if len > limit as u64 => Err(AppError::payload_too_large(limit)),
         _ => Ok(()),
     }
 }
 
+/// The declared `Content-Length` of a request, if it has one that parses.
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
 /// `application/json` or any `application/*+json` type, parameters ignored.
 fn is_json_content_type(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_json_media_type)
+}
+
+/// [`is_json_content_type`] for the value of the header.
+pub(crate) fn is_json_media_type(value: &str) -> bool {
     let essence = value
         .split(';')
         .next()
