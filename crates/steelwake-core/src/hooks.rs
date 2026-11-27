@@ -93,6 +93,9 @@ impl DerefMut for HookRequest {
 /// What a forward hook decides.
 #[derive(Debug)]
 #[non_exhaustive]
+// `Continue` carries the request by value, as the hook API has always passed it; the other variants are small and
+// rare. Boxing the request would change a public signature and add an allocation to every hooked request.
+#[allow(clippy::large_enum_variant)]
 pub enum Flow {
     /// Run the next stage with this request.
     Continue(HookRequest),

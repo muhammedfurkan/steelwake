@@ -22,7 +22,7 @@ use hyper::body::Incoming;
 use pin_project_lite::pin_project;
 
 use crate::body::HttpBody;
-use crate::context::{Context, RequestHead};
+use crate::context::{Context, LazyHead, RequestHead};
 use crate::error::AppError;
 use crate::request_id;
 use crate::response::{IntoResponse, Response};
@@ -50,6 +50,13 @@ impl Drop for Admission {
     }
 }
 
+/// What the connection loop of [`crate::h1`] knows about a request whose header map it has not built.
+pub(crate) struct Lazy {
+    pub(crate) head: LazyHead,
+    /// The valid `X-Request-Id` the client sent, if any.
+    pub(crate) request_id: Option<Arc<str>>,
+}
+
 pin_project! {
     #[project = CallProj]
     pub(crate) enum CallFuture {
@@ -62,10 +69,13 @@ pin_project! {
             span: tracing::Span,
             is_head: bool,
             started: Option<Instant>,
+            // The transport writes the request-ID header itself.
+            defer_id: bool,
         },
         /// A request that matched no route, answered without ever being polled.
         Unrouted {
             response: Option<http::Response<HttpBody>>,
+            request_id: Arc<str>,
         },
         /// Anything else: the general pipeline.
         General {
@@ -107,7 +117,7 @@ impl RequestBody for HttpBody {
 impl ConnService {
     fn dispatch(&self, request: http::Request<Incoming>) -> CallFuture {
         let (parts, body) = request.into_parts();
-        match self.try_fast(parts, body) {
+        match self.try_fast(parts, body, None) {
             Ok(call) => call,
             Err((mut parts, body)) => {
                 let shared = &self.0;
@@ -132,6 +142,7 @@ impl ConnService {
         &self,
         mut parts: http::request::Parts,
         body: B,
+        lazy: Option<Lazy>,
     ) -> Result<CallFuture, (http::request::Parts, B)> {
         let shared = &self.0;
         let inner = &*shared.app.inner;
@@ -158,7 +169,9 @@ impl ConnService {
                         && inner.in_flight.acquire()
                     {
                         let admission = Admission(Arc::clone(shared));
-                        let (request_id, span, started) = begin(inner, &parts);
+                        let defer_id = lazy.is_some();
+                        let client_id = lazy.as_ref().map(|lazy| lazy.request_id.clone());
+                        let (request_id, span, started) = begin(inner, &parts, client_id);
                         span.record("route", pattern);
                         let is_head = parts.method == Method::HEAD;
                         let body = body.into_http_body(config.max_body_bytes);
@@ -179,6 +192,10 @@ impl ConnService {
                             shared.conn.insert_into(&mut parts.extensions);
                             RequestHead::new(parts, params, core, head_id)
                         };
+                        let head = match lazy {
+                            Some(lazy) => head.with_lazy_headers(lazy.head),
+                            None => head,
+                        };
                         let work = route
                             .core
                             .handler
@@ -190,6 +207,7 @@ impl ConnService {
                             span,
                             is_head,
                             started,
+                            defer_id,
                         });
                     }
                 }
@@ -197,7 +215,9 @@ impl ConnService {
                     if inner.root_hooks.on_send.is_empty()
                         && inner.root_hooks.on_response.is_empty() =>
                 {
-                    let (request_id, span, started) = begin(inner, &parts);
+                    let defer_id = lazy.is_some();
+                    let client_id = lazy.as_ref().map(|lazy| lazy.request_id.clone());
+                    let (request_id, span, started) = begin(inner, &parts, client_id);
                     let _entered = span.enter();
                     let response = render(response, &request_id, config);
                     return Ok(CallFuture::Unrouted {
@@ -208,7 +228,9 @@ impl ConnService {
                             None,
                             &span,
                             started,
+                            defer_id,
                         )),
+                        request_id,
                     });
                 }
                 Lookup::Unrouted(_) => {}
@@ -220,12 +242,16 @@ impl ConnService {
 }
 
 /// The request ID, the span and (when someone is listening for it) the start time of a request.
+///
+/// `client_id` is the client's ID when the caller has already looked at the headers (`Some(None)`: there is none).
 fn begin(
     inner: &crate::service::Inner,
     parts: &http::request::Parts,
+    client_id: Option<Option<Arc<str>>>,
 ) -> (Arc<str>, tracing::Span, Option<Instant>) {
-    let request_id: Arc<str> =
-        request_id::from_headers(&parts.headers).unwrap_or_else(|| inner.ids.next());
+    let request_id: Arc<str> = client_id
+        .unwrap_or_else(|| request_id::from_headers(&parts.headers))
+        .unwrap_or_else(|| inner.ids.next());
     let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
     // One span per request, as in the general pipeline (see `AppService::handle`), unless no subscriber wants spans
     // at this level: then it would be built only to be thrown away.
@@ -243,13 +269,23 @@ fn begin(
     (request_id, span, started)
 }
 
+impl CallFuture {
+    /// The ID of the request, for a future of the short path (the general pipeline owns its own).
+    pub(crate) fn request_id(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Fast { request_id, .. } | Self::Unrouted { request_id, .. } => Some(request_id),
+            Self::General { .. } => None,
+        }
+    }
+}
+
 impl Future for CallFuture {
     type Output = Result<http::Response<HttpBody>, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
         match self.project() {
             CallProj::General { fut } => fut.as_mut().poll(cx),
-            CallProj::Unrouted { response } => {
+            CallProj::Unrouted { response, .. } => {
                 Poll::Ready(Ok(response.take().unwrap_or_else(|| {
                     // Polled again after completing: a contract violation by the caller, answered rather than panicked.
                     let mut gone = http::Response::new(HttpBody::empty());
@@ -264,6 +300,7 @@ impl Future for CallFuture {
                 span,
                 is_head,
                 started,
+                defer_id,
             } => {
                 // The span stays entered for the whole poll: the handler's events, error rendering and the
                 // completion event all belong to the request.
@@ -282,7 +319,7 @@ impl Future for CallFuture {
                 };
                 let response = render(response, request_id, &admission.0.app.inner.config);
                 Poll::Ready(Ok(complete(
-                    response, request_id, *is_head, None, span, *started,
+                    response, request_id, *is_head, None, span, *started, *defer_id,
                 )))
             }
         }

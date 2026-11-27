@@ -169,3 +169,24 @@ davranıştır: istek kimlikli bir problem belgesine karşılık diğerlerinde b
 bu kipte altı route'un beşinde Actix'e eşit veya önde; ölçülen en iyi yapılandırmanın, çıplak thread-per-core Hyper'in birkaç yüzde gerisinde. Varsayılan çalışma zamanı Hyper'in
 0,93–1,09 katında. Bunlar tek makinede beş çalıştırmanın medyanlarıdır, yukarıdaki olağan uyarılar geçerlidir; komşu sunucuların aralıkları birkaç route'ta çakışır (ham veriye bakın).
 Veri ve ortam: `benchmarks/results/2026-11-27-linux-epyc-4/` (`standard/`, `server-bound/`).
+
+
+### İstek başlıkları isteğe bağlı kurulduktan sonra (ADR 0030)
+
+Aynı sanal makine ve protokol, yalnızca sunucu sınırlı düzenek (sabitlenmiş 2 vCPU üzerinde 2 sunucu worker'ı, 6 yük üreticisi iş parçacığı, 96 bağlantı; 8 sn'lik 5 çalıştırmanın medyanı; değerler çok iş parçacıklı ham Hyper'e
+oranıdır), [ADR 0030](../adr/0030-lazy-request-headers.html) sonrası: istek başlık haritası bir handler istediğinde kurulur ve istek kimliği başlığını taşıma katmanı yazar.
+
+![Linux'ta route ve framework'e göre saniyedeki istek sayısı, ADR 0030 sonrası](../assets/benchmarks-throughput-linux5.svg)
+
+| Sunucu | `GET /` | `GET /json` | `GET /users/42?verbose=true` | `POST /items` (valid) | `POST /items` (422) | `GET /nope` (404) |
+|---|---:|---:|---:|---:|---:|---:|
+| Hyper (elle yönlendirilmiş) | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× | 1.00× |
+| Hyper, thread-per-core | 1.14× | 1.17× | 1.18× | 1.09× | 1.15× | 1.09× |
+| Axum 0.8 | 0.91× | 0.81× | 0.81× | 0.86× | 0.89× | 0.87× |
+| Actix Web 4.20 | 1.12× | 1.07× | 1.01× | 1.03× | 0.99× | 1.05× |
+| **Steelwake** | 1.06× | 1.03× | 1.02× | 1.09× | 0.90× | 0.91× |
+| **Steelwake, thread-per-core** | 1.15× | 1.10× | 1.15× | 1.18× | 1.05× | 1.01× |
+
+Kullanıcı CPU'su thread-per-core kipinde her route'ta istek başına 0,08–0,52 µs düştü (tablo ADR 0030'da). Bu paylaşımlı makinede ayrı çalıştırmaların verim medyanları birkaç yüzde farklı çıkar; önce CPU
+rakamlarına bakın. Steelwake her iki çalışma zamanında her route'ta Axum'un önünde, thread-per-core kipinde altı route'un altısında çok iş parçacıklı ham Hyper'in önünde; çıplak thread-per-core Hyper'e göre beş route'ta
+0,92–1,01×, birinde 1,08×, yani **her yapılandırmayı geçme hedefi hâlâ karşılanmadı**; en çok hata route'ları (`422`, `404`) geride. Veri ve ortam: `benchmarks/results/2026-11-27-linux-epyc-5/server-bound/`.
