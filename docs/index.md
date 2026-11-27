@@ -100,4 +100,5 @@ ADR 0027 — Request-path performance <adr/0027-request-path-performance>
 ADR 0028 — Error path, connection state and what did not help <adr/0028-error-path-and-connection-state>
 ADR 0029 — HTTP/1.1 connection loop with Hyper as the fallback <adr/0029-http1-connection-loop>
 ADR 0030 — Request headers built on demand <adr/0030-lazy-request-headers>
+ADR 0031 — Two experiments that did not pay: an inline request ID and io_uring <adr/0031-allocation-and-io-uring-experiments>
 ```

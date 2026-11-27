@@ -1,3 +1,5 @@
 /target
 /fastify/node_modules
 /fiber/fiber-bench
+/experiments/io-uring/target
+/experiments/io-uring/Cargo.lock

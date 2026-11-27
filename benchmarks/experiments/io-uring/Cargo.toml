@@ -1,0 +1,26 @@
+# Throwaway experiment of ADR 0031 (epoll versus io_uring for the smallest possible HTTP/1.1 server). Linux only. Deliberately
+# not a member of the benchmark workspace (tokio-uring does not build on macOS) and not part of any gate.
+[workspace]
+
+[package]
+name = "uring-exp"
+version = "0.0.0"
+edition = "2021"
+
+[[bin]]
+name = "epoll-min"
+path = "src/epoll.rs"
+
+[[bin]]
+name = "uring-min"
+path = "src/uring.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros"] }
+tokio-uring = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
