@@ -192,3 +192,11 @@ User CPU per request fell by 0.08–0.52 µs on every route in thread-per-core m
 differ by a few percent, so compare the CPU figures first. Steelwake is ahead of Axum on every route in both runtimes and, in thread-per-core mode, ahead of the multi-threaded raw Hyper on all six; against a bare
 thread-per-core Hyper it is at 0.92–1.01× on five routes and 1.08× on one, so **the goal of beating every configuration is still not met**; the error routes (`422`, `404`) trail most. Data and environment:
 `benchmarks/results/2026-11-27-linux-epyc-5/server-bound/`.
+
+### Two experiments that did not pay (ADR 0031)
+
+An inline request-ID type and a header-map ablation (user CPU per request within ±0.15 µs of the ADR 0030 code, sometimes slower) and a minimal HTTP server on
+`io_uring` against the same server on epoll (6 % lower throughput and 0.7 µs more system CPU per request with 96 busy connections) gave no gain, so none of it was
+kept. About 80 % of the CPU per request of every server on this setup is the kernel's TCP path (8.8–9.4 µs); the user-space floor of the smallest HTTP server is
+about 0.5 µs, against 2.1 µs for a bare Hyper and 2.5–2.7 µs for Steelwake. The standing result is unchanged: ahead of Axum everywhere, ahead of the multi-threaded
+Hyper in thread-per-core mode, **not** ahead of a bare thread-per-core Hyper on five routes. Details: [ADR 0031](adr/0031-allocation-and-io-uring-experiments.md).

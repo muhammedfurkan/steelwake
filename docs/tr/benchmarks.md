@@ -190,3 +190,11 @@ oranıdır), [ADR 0030](../adr/0030-lazy-request-headers.html) sonrası: istek b
 Kullanıcı CPU'su thread-per-core kipinde her route'ta istek başına 0,08–0,52 µs düştü (tablo ADR 0030'da). Bu paylaşımlı makinede ayrı çalıştırmaların verim medyanları birkaç yüzde farklı çıkar; önce CPU
 rakamlarına bakın. Steelwake her iki çalışma zamanında her route'ta Axum'un önünde, thread-per-core kipinde altı route'un altısında çok iş parçacıklı ham Hyper'in önünde; çıplak thread-per-core Hyper'e göre beş route'ta
 0,92–1,01×, birinde 1,08×, yani **her yapılandırmayı geçme hedefi hâlâ karşılanmadı**; en çok hata route'ları (`422`, `404`) geride. Veri ve ortam: `benchmarks/results/2026-11-27-linux-epyc-5/server-bound/`.
+
+### Karşılığını vermeyen iki deney (ADR 0031)
+
+Satır içi istek kimliği türü ve başlık haritası ablasyonu (istek başına kullanıcı CPU'su ADR 0030 koduna göre ±0,15 µs içinde, bazen daha yavaş) ile epoll üzerindeki aynı
+sunucuya karşı `io_uring` üzerinde en küçük HTTP sunucusu (96 meşgul bağlantıda %6 daha düşük verim ve istek başına 0,7 µs daha fazla sistem CPU'su) kazanç sağlamadı;
+hiçbiri tutulmadı. Bu düzenekte her sunucunun istek başına CPU'sunun yaklaşık %80'i çekirdeğin TCP yoludur (8,8–9,4 µs); en küçük HTTP sunucusunun kullanıcı alanı tabanı yaklaşık
+0,5 µs, çıplak Hyper'da 2,1 µs, Steelwake'te 2,5–2,7 µs. Geçerli sonuç değişmedi: her yerde Axum'un önünde, thread-per-core modunda çok iş parçacıklı Hyper'ın önünde, beş rotada
+çıplak thread-per-core Hyper'ın önünde **değil**. Ayrıntılar: [ADR 0031](../adr/0031-allocation-and-io-uring-experiments.html).
