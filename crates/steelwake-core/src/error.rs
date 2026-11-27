@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 
-use bytes::Bytes;
+use crate::response::JsonBuffer;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use serde::Serialize;
 #[cfg(test)]
@@ -280,7 +280,7 @@ impl AppError {
     /// inside handlers and hooks just return the error.
     pub fn into_problem_response(self, request_id: &str) -> http::Response<crate::body::HttpBody> {
         let (headers, body) = self.render(request_id, false);
-        let mut response = http::Response::new(crate::body::HttpBody::from_bytes(body));
+        let mut response = http::Response::new(crate::body::HttpBody::from(body));
         *response.status_mut() = self.status();
         response.headers_mut().extend(headers);
         response
@@ -288,7 +288,7 @@ impl AppError {
 
     /// Renders the RFC 9457 problem document with its headers: the error's own headers plus
     /// `content-type: application/problem+json` (which replaces any content type the error carried).
-    pub(crate) fn render(&self, request_id: &str, expose_cause: bool) -> (HeaderMap, Bytes) {
+    pub(crate) fn render(&self, request_id: &str, expose_cause: bool) -> (HeaderMap, JsonBuffer) {
         let body = self.render_body(request_id, expose_cause);
         let mut headers = self.inner.headers.clone();
         headers.insert(
@@ -310,7 +310,7 @@ impl AppError {
     /// The document is serialised straight from borrowed fields. Its keys are in alphabetical order, the order the
     /// map-based implementation it replaced produced, so the bytes on the wire did not change (a test compares both).
     /// It shares the response serializer's scratch buffer.
-    pub(crate) fn render_body(&self, request_id: &str, expose_cause: bool) -> Bytes {
+    pub(crate) fn render_body(&self, request_id: &str, expose_cause: bool) -> JsonBuffer {
         let code = self.inner.code;
         let debug_cause = if expose_cause {
             self.cause_chain()
@@ -370,7 +370,7 @@ impl AppError {
         }
 
         crate::response::serialize_json(&problem)
-            .unwrap_or_else(|_| Bytes::from_static(FALLBACK_BODY))
+            .unwrap_or_else(|_| JsonBuffer(FALLBACK_BODY.to_vec()))
     }
 }
 
@@ -424,14 +424,15 @@ impl ProblemTemplate {
         })
     }
 
-    fn body(&self, request_id: &str) -> Bytes {
-        let mut out = Vec::with_capacity(self.json.len() + 2 * request_id.len());
+    fn body(&self, request_id: &str) -> JsonBuffer {
+        let mut buf = JsonBuffer::new(self.json.len() + 2 * request_id.len());
+        let out = &mut buf.0;
         out.extend_from_slice(&self.json[..self.instance]);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(&self.json[self.instance..self.id]);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(&self.json[self.id..]);
-        Bytes::from(out)
+        buf
     }
 }
 

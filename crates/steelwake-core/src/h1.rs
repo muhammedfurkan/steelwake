@@ -215,24 +215,29 @@ impl<'r> State<'r> {
             // The peer went away while the handler ran: the handler is dropped, as Hyper does.
             return Served::Stop(Outcome::Done);
         };
-        let request_id = call.into_request_id().unwrap_or_else(|| Arc::from(""));
+        let (request_id, content_type) = call
+            .into_wire_fields()
+            .unwrap_or_else(|| (Arc::from(""), None));
         let close = closing.load(Ordering::Relaxed);
         self.out.clear();
-        let body =
-            match self
-                .common_head
-                .encode(&mut self.out, response, is_head, close, &request_id)
-            {
-                Encoded::Ready(body) => body,
-                Encoded::Hyper(mut response) => {
-                    if let Ok(value) = HeaderValue::from_str(&request_id) {
-                        response
-                            .headers_mut()
-                            .insert(crate::request_id::HEADER_NAME, value);
-                    }
-                    return Served::Stop(handover(self.replay(data), Some(response)));
+        let body = match self.common_head.encode(
+            &mut self.out,
+            response,
+            is_head,
+            close,
+            &request_id,
+            content_type,
+        ) {
+            Encoded::Ready(body) => body,
+            Encoded::Hyper(mut response) => {
+                if let Ok(value) = HeaderValue::from_str(&request_id) {
+                    response
+                        .headers_mut()
+                        .insert(crate::request_id::HEADER_NAME, value);
                 }
-            };
+                return Served::Stop(handover(self.replay(data), Some(response)));
+            }
+        };
         let written = write_response(io, &mut self.out, &body).await;
         // A large response must not keep its buffer for the life of an idle connection.
         if self.out.capacity() > RETAINED_OUT {
@@ -634,7 +639,7 @@ fn content_length(value: &[u8]) -> Option<usize> {
 /// A response written into the buffer, or one that Hyper has to write.
 enum Encoded {
     /// The head is in the buffer; this is the body to write after it.
-    Ready(Bytes),
+    Ready(crate::body::WireBody),
     Hyper(http::Response<HttpBody>),
 }
 
@@ -656,31 +661,44 @@ impl CommonHead {
         is_head: bool,
         close: bool,
         request_id: &str,
+        kind: Option<crate::response::ContentType>,
     ) -> Encoded {
         let status = response.status();
-        let Some(mime) = response
-            .headers()
-            .get(http::header::CONTENT_TYPE)
-            .filter(|v| {
-                !is_head
-                    && response.headers().len() == 1
-                    && v.len() <= 128
-                    && !status.is_informational()
-                    && status != StatusCode::NO_CONTENT
-                    && status != StatusCode::NOT_MODIFIED
-            })
-        else {
-            return encode(out, response, is_head, close, request_id);
+        let fallback = |mut response: http::Response<HttpBody>, out: &mut Vec<u8>| {
+            if let Some(kind) = kind {
+                response.headers_mut().insert(
+                    http::header::CONTENT_TYPE,
+                    HeaderValue::from_static(kind.as_str()),
+                );
+            }
+            encode(out, response, is_head, close, request_id)
         };
+        let mime = match kind {
+            Some(kind) => kind.as_str().as_bytes(),
+            None if response.headers().len() == 1 => {
+                match response.headers().get(http::header::CONTENT_TYPE) {
+                    Some(value) if value.len() <= 128 => value.as_bytes(),
+                    _ => return fallback(response, out),
+                }
+            }
+            None => return fallback(response, out),
+        };
+        if is_head
+            || status.is_informational()
+            || status == StatusCode::NO_CONTENT
+            || status == StatusCode::NOT_MODIFIED
+        {
+            return fallback(response, out);
+        }
         let Some(length) = response.body().buffered_len() else {
-            return encode(out, response, is_head, close, request_id);
+            return fallback(response, out);
         };
         if self.status != Some(status)
             || self.length != length
-            || &self.prefix[self.mime.clone()] != mime.as_bytes()
+            || &self.prefix[self.mime.clone()] != mime
         {
             let Some(reason) = status.canonical_reason() else {
-                return encode(out, response, is_head, close, request_id);
+                return fallback(response, out);
             };
             self.prefix.clear();
             self.prefix.extend_from_slice(b"HTTP/1.1 ");
@@ -689,7 +707,7 @@ impl CommonHead {
             self.prefix.extend_from_slice(reason.as_bytes());
             self.prefix.extend_from_slice(b"\r\ncontent-type: ");
             let start = self.prefix.len();
-            self.prefix.extend_from_slice(mime.as_bytes());
+            self.prefix.extend_from_slice(mime);
             self.mime = start..self.prefix.len();
             self.prefix.extend_from_slice(b"\r\ncontent-length: ");
             write_decimal(&mut self.prefix, length as u64);
@@ -698,11 +716,10 @@ impl CommonHead {
             self.length = length;
         }
         let (parts, body) = response.into_parts();
-        let bytes = match body.into_buffered() {
+        let bytes = match body.into_wire_body() {
             Ok(bytes) => bytes,
-            Err(body) => return Encoded::Hyper(http::Response::from_parts(parts, body)),
+            Err(body) => return fallback(http::Response::from_parts(parts, body), out),
         };
-        crate::response::recycle_headers(parts.headers);
         out.extend_from_slice(&self.prefix);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(b"\r\n");
@@ -729,7 +746,7 @@ fn encode(
         Some(reason) if !status.is_informational() => reason,
         _ => return Encoded::Hyper(http::Response::from_parts(parts, body)),
     };
-    let bytes = match body.into_buffered() {
+    let bytes = match body.into_wire_body() {
         Ok(bytes) => bytes,
         Err(body) => return Encoded::Hyper(http::Response::from_parts(parts, body)),
     };
@@ -752,10 +769,7 @@ fn encode(
             continue;
         } else if *name == TRANSFER_ENCODING || *name == CONNECTION || *name == UPGRADE {
             out.clear();
-            return Encoded::Hyper(http::Response::from_parts(
-                parts,
-                HttpBody::from_bytes(bytes),
-            ));
+            return Encoded::Hyper(http::Response::from_parts(parts, HttpBody::from(bytes)));
         }
         out.extend_from_slice(name.as_str().as_bytes());
         out.extend_from_slice(b": ");
@@ -780,10 +794,7 @@ fn encode(
         };
     if !well_formed {
         out.clear();
-        return Encoded::Hyper(http::Response::from_parts(
-            parts,
-            HttpBody::from_bytes(bytes),
-        ));
+        return Encoded::Hyper(http::Response::from_parts(parts, HttpBody::from(bytes)));
     }
     out.extend_from_slice(b"x-request-id: ");
     out.extend_from_slice(request_id.as_bytes());
@@ -850,7 +861,7 @@ fn write_date(out: &mut Vec<u8>) {
 }
 
 /// Writes a response: its head (already in `head`) and its body, one call when it is small.
-async fn write_response<IO>(io: &mut IO, head: &mut Vec<u8>, body: &Bytes) -> io::Result<()>
+async fn write_response<IO>(io: &mut IO, head: &mut Vec<u8>, body: &[u8]) -> io::Result<()>
 where
     IO: AsyncWrite + Unpin,
 {
@@ -1186,16 +1197,38 @@ mod tests {
                 .headers_mut()
                 .insert(http::header::CONTENT_TYPE, HeaderValue::from_static(mime));
             let mut out = Vec::new();
-            let Encoded::Ready(actual) = cache.encode(&mut out, reply, false, false, id) else {
+            let Encoded::Ready(actual) = cache.encode(&mut out, reply, false, false, id, None)
+            else {
                 panic!("expected buffered response");
             };
-            assert_eq!(actual, body);
+            assert_eq!(&*actual, body.as_bytes());
             let text = head_text(&out);
             assert!(text.starts_with(&format!("HTTP/1.1 {status} ")));
             assert!(text.contains(&format!("content-type: {mime}\r\n")));
             assert!(text.contains(&format!("content-length: {}\r\n", body.len())));
             assert!(text.contains(&format!("x-request-id: {id}\r\n")));
         }
+    }
+
+    #[test]
+    fn an_unusual_status_keeps_the_deferred_content_type_on_handover() {
+        let mut cache = CommonHead::default();
+        let mut out = Vec::new();
+        let reply = response(599, HttpBody::from("custom"));
+        let Encoded::Hyper(reply) = cache.encode(
+            &mut out,
+            reply,
+            false,
+            false,
+            "rid",
+            Some(crate::response::ContentType::Json),
+        ) else {
+            panic!("unknown status reason goes to Hyper");
+        };
+        assert_eq!(
+            reply.headers()[http::header::CONTENT_TYPE],
+            "application/json"
+        );
     }
 
     fn head_text(out: &[u8]) -> String {
@@ -1218,7 +1251,7 @@ mod tests {
         let Encoded::Ready(body) = encode(&mut out, reply, false, false, "rid") else {
             panic!("a buffered response is written here");
         };
-        assert_eq!(body, "pong");
+        assert_eq!(&*body, b"pong");
         let text = head_text(&out);
         assert!(text.starts_with(
             "HTTP/1.1 200 OK\r\nx-one: 1\r\nx-two: a\r\nx-two: b\r\nx-request-id: rid\r\ncontent-length: 4\r\ndate: "
