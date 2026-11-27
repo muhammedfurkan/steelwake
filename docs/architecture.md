@@ -8,7 +8,7 @@ first request.
 * **One vocabulary:** `App`, `Module`, `Plugin`, `Context`, `Response`, `AppError`, `Result`, `State`, `Body`, `Path`, `Query`, `Service`.
 * **Explicit and predictable:** registration is declarative, request order is documented, there is no reflection, global service locator or hidden network call.
 * **Typed handlers and `Context` handlers share one pipeline.** Plain `async fn` handlers; macros are optional, except the schema derives.
-* **Small core, additive features.** No custom HTTP parser, crypto, async runtime, ORM or queue protocol: Hyper, Tokio, Tower, rustls (`ring`), sqlx.
+* **Small core, additive features.** No custom HTTP parser, crypto, async runtime, ORM or queue protocol: Hyper, `httparse`, Tokio, Tower, rustls (`ring`), sqlx. The one piece of HTTP/1.1 framing Steelwake owns is a small connection loop for the plain request; everything else is Hyper's ([ADR 0029](adr/0029-http1-connection-loop.md)).
 * **Fail at startup, not in production:** missing providers, dependency cycles, duplicate routes and invalid configuration are reported by `build` before the server listens.
 * **No panic on user input**, bounded everything (bodies, headers, queues, in-flight requests, timeouts), sanitised errors.
 * **Derived metadata:** the OpenAPI document, the TypeScript SDK and the agent manifest are generated from the registrations, deterministically and without secrets.
@@ -17,7 +17,8 @@ first request.
 
 ```text
 TCP / TLS accept
-  -> Hyper (HTTP/1.1 or HTTP/2)
+  -> HTTP/1.1: the lean connection loop for plain requests, Hyper for everything else (and for the rest of a
+     connection once Hyper has taken it over); HTTP/2: Hyper
   -> AppService, one Tower service
        1. request id and admission control (load shedding, 503 + Retry-After)
        2. route resolution (404, 405, OPTIONS, HEAD)

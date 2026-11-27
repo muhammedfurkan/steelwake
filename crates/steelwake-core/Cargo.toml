@@ -14,8 +14,11 @@ default = ["server"]
 # Hyper/Tokio network server (listen/serve). Without it the app still builds
 # into an in-process Tower service, which is what the test client uses.
 server = [
+    "dep:httparse",
+    "dep:httpdate",
     "dep:hyper",
     "dep:hyper-util",
+    "tokio/io-util",
     "tokio/macros",
     "tokio/net",
     "tokio/signal",
@@ -55,6 +58,8 @@ tower-layer = "0.3.3"
 tower-service.workspace = true
 tracing.workspace = true
 
+httparse = { workspace = true, optional = true }
+httpdate = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true, features = ["http1", "server"] }
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }

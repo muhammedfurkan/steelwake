@@ -84,11 +84,57 @@ impl hyper::service::Service<http::Request<Incoming>> for ConnService {
     }
 }
 
+/// A request body the short path can take over: either Hyper's streaming body, or bytes the connection loop of
+/// [`crate::h1`] has already read.
+pub(crate) trait RequestBody: Sized {
+    /// The body as the handler sees it, limited to `limit` bytes.
+    fn into_http_body(self, limit: usize) -> HttpBody;
+}
+
+impl RequestBody for Incoming {
+    fn into_http_body(self, limit: usize) -> HttpBody {
+        HttpBody::new_limited(self, limit)
+    }
+}
+
+impl RequestBody for HttpBody {
+    /// Already in memory, and already known to be within the limit.
+    fn into_http_body(self, _limit: usize) -> HttpBody {
+        self
+    }
+}
+
 impl ConnService {
     fn dispatch(&self, request: http::Request<Incoming>) -> CallFuture {
+        let (parts, body) = request.into_parts();
+        match self.try_fast(parts, body) {
+            Ok(call) => call,
+            Err((mut parts, body)) => {
+                let shared = &self.0;
+                // Whatever can look at the request (outer layers, Tower layers, hooks) sees the connection's entries in
+                // the extensions from the start, and `RouteInput` is added next to them.
+                shared.conn.insert_into(&mut parts.extensions);
+                let mut app = shared.app.clone();
+                let request = http::Request::from_parts(parts, body);
+                CallFuture::General {
+                    fut: Box::pin(tower_service::Service::call(&mut app, request)),
+                }
+            }
+        }
+    }
+
+    /// Takes the request through the short path if it qualifies; hands it back untouched if it needs the general
+    /// pipeline (outer layers, Tower layers, hooks, an error before routing).
+    // The declined request is returned by value: it is the rare outcome, and boxing it would cost an allocation on
+    // exactly the path that already takes the general pipeline.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn try_fast<B: RequestBody>(
+        &self,
+        mut parts: http::request::Parts,
+        body: B,
+    ) -> Result<CallFuture, (http::request::Parts, B)> {
         let shared = &self.0;
         let inner = &*shared.app.inner;
-        let (mut parts, body) = request.into_parts();
         let config = &inner.config;
 
         // The conditions under which the general pipeline would add anything to what the handler does.
@@ -115,7 +161,7 @@ impl ConnService {
                         let (request_id, span, started) = begin(inner, &parts);
                         span.record("route", pattern);
                         let is_head = parts.method == Method::HEAD;
-                        let body = HttpBody::new_limited(body, config.max_body_bytes);
+                        let body = body.into_http_body(config.max_body_bytes);
                         // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
                         // The map is built only if the request's extensions are looked at. Hyper adds an entry of
                         // its own to an upgrade request: that one gets the general treatment.
@@ -137,14 +183,14 @@ impl ConnService {
                             .core
                             .handler
                             .call(Context::from_parts(head, Some(body)));
-                        return CallFuture::Fast {
+                        return Ok(CallFuture::Fast {
                             work: Guarded::new(work, config.handler_deadline, config.catch_panics),
                             admission,
                             request_id,
                             span,
                             is_head,
                             started,
-                        };
+                        });
                     }
                 }
                 Lookup::Unrouted(response)
@@ -154,7 +200,7 @@ impl ConnService {
                     let (request_id, span, started) = begin(inner, &parts);
                     let _entered = span.enter();
                     let response = render(response, &request_id, config);
-                    return CallFuture::Unrouted {
+                    return Ok(CallFuture::Unrouted {
                         response: Some(complete(
                             response,
                             &request_id,
@@ -163,20 +209,13 @@ impl ConnService {
                             &span,
                             started,
                         )),
-                    };
+                    });
                 }
                 Lookup::Unrouted(_) => {}
             }
         }
 
-        // Whatever can look at the request (outer layers, Tower layers, hooks) sees the connection's entries in the
-        // extensions from the start, and `RouteInput` is added next to them.
-        shared.conn.insert_into(&mut parts.extensions);
-        let mut app = shared.app.clone();
-        let request = http::Request::from_parts(parts, body);
-        CallFuture::General {
-            fut: Box::pin(tower_service::Service::call(&mut app, request)),
-        }
+        Err((parts, body))
     }
 }
 

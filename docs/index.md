@@ -98,4 +98,5 @@ ADR 0025 — Name, trademark, package and domain review <adr/0025-name-review>
 ADR 0026 — Rename the framework from "Gunwale" to "Steelwake" <adr/0026-rename-to-steelwake>
 ADR 0027 — Request-path performance <adr/0027-request-path-performance>
 ADR 0028 — Error path, connection state and what did not help <adr/0028-error-path-and-connection-state>
+ADR 0029 — HTTP/1.1 connection loop with Hyper as the fallback <adr/0029-http1-connection-loop>
 ```

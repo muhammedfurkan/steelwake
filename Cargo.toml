@@ -46,6 +46,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 http = "1.5"
 http-body = "1.1"
 http-body-util = "0.1.5"
+httparse = "1.10"
+httpdate = "1.0"
 hyper = { version = "1.13", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 matchit = "0.9"

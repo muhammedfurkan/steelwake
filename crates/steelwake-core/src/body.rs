@@ -1,6 +1,5 @@
 //! The body type shared by requests and responses.
 
-use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::fmt;
 use std::pin::Pin;
@@ -9,7 +8,7 @@ use std::task::{Context as TaskContext, Poll};
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 
 use crate::codes;
 use crate::error::{AppError, BoxError};
@@ -52,7 +51,8 @@ pub struct HttpBody {
 
 enum Repr {
     Empty,
-    Full(Full<Bytes>),
+    /// The bytes that are left to yield; an empty buffer is the end of the stream.
+    Bytes(Bytes),
     Boxed(UnsyncBoxBody<Bytes, BodyError>),
 }
 
@@ -65,7 +65,17 @@ impl HttpBody {
     /// A body holding exactly these bytes.
     pub fn from_bytes(bytes: impl Into<Bytes>) -> Self {
         Self {
-            repr: Repr::Full(Full::new(bytes.into())),
+            repr: Repr::Bytes(bytes.into()),
+        }
+    }
+
+    /// The bytes of a body that is held in memory, or the body itself when it streams. Lets a transport that writes
+    /// buffered responses itself avoid the asynchronous body interface for them.
+    pub(crate) fn into_buffered(self) -> Result<Bytes, Self> {
+        match self.repr {
+            Repr::Empty => Ok(Bytes::new()),
+            Repr::Bytes(bytes) => Ok(bytes),
+            repr @ Repr::Boxed(_) => Err(Self { repr }),
         }
     }
 
@@ -125,10 +135,6 @@ impl HttpBody {
     }
 }
 
-fn never(never: Infallible) -> BodyError {
-    match never {}
-}
-
 fn classify(err: BoxError) -> BodyError {
     if err.is::<LengthLimitError>() {
         return BodyError::LimitExceeded;
@@ -149,9 +155,9 @@ impl Body for HttpBody {
     ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
         match &mut self.repr {
             Repr::Empty => Poll::Ready(None),
-            Repr::Full(full) => Pin::new(full)
-                .poll_frame(cx)
-                .map(|ready| ready.map(|frame| frame.map_err(never))),
+            Repr::Bytes(bytes) => {
+                Poll::Ready((!bytes.is_empty()).then(|| Ok(Frame::data(std::mem::take(bytes)))))
+            }
             Repr::Boxed(boxed) => Pin::new(boxed).poll_frame(cx),
         }
     }
@@ -159,7 +165,7 @@ impl Body for HttpBody {
     fn is_end_stream(&self) -> bool {
         match &self.repr {
             Repr::Empty => true,
-            Repr::Full(full) => full.is_end_stream(),
+            Repr::Bytes(bytes) => bytes.is_empty(),
             Repr::Boxed(boxed) => boxed.is_end_stream(),
         }
     }
@@ -167,7 +173,7 @@ impl Body for HttpBody {
     fn size_hint(&self) -> SizeHint {
         match &self.repr {
             Repr::Empty => SizeHint::with_exact(0),
-            Repr::Full(full) => full.size_hint(),
+            Repr::Bytes(bytes) => SizeHint::with_exact(bytes.len() as u64),
             Repr::Boxed(boxed) => boxed.size_hint(),
         }
     }
@@ -214,6 +220,7 @@ impl From<Vec<u8>> for HttpBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body_util::Full;
     use std::task::Poll;
 
     #[tokio::test]
@@ -257,6 +264,15 @@ mod tests {
             over.collect().await,
             Err(BodyError::LimitExceeded)
         ));
+    }
+
+    #[test]
+    fn only_streams_refuse_to_be_taken_as_bytes() {
+        assert!(HttpBody::empty().into_buffered().unwrap().is_empty());
+        assert_eq!(HttpBody::from("abc").into_buffered().unwrap(), "abc");
+        let stream = HttpBody::new_limited(Full::new(Bytes::from_static(b"abc")), 10);
+        let back = stream.into_buffered().expect_err("a wrapped body streams");
+        assert_eq!(back.size_hint().exact(), Some(3));
     }
 
     #[test]

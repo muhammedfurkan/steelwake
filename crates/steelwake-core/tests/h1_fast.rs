@@ -1,0 +1,562 @@
+//! The lean HTTP/1.1 loop (`h1.rs`) serves the common request itself and hands everything else to Hyper, together
+//! with the bytes it has already read. These tests speak raw HTTP over a socket to check both halves and the seam
+//! between them: keep-alive and pipelining, requests that arrive in pieces, every kind of request the loop must not
+//! take, a handler whose response only Hyper can write (and that must still run exactly once), and the connection
+//! lifecycle (idle timeout, graceful shutdown).
+
+#![allow(missing_docs)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: failing loudly is the point
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http_body::Frame;
+use http_body_util::StreamBody;
+use steelwake_core::prelude::*;
+use steelwake_core::{HttpBody, ServerConfig};
+use steelwake_testing::TestServer;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+/// What a handler counts, so that a test can tell how often it ran.
+#[derive(Default)]
+struct Calls(AtomicUsize);
+
+fn app(config: ServerConfig) -> App {
+    let mut app = App::with_config(config);
+    app.provide(Calls::default()).unwrap();
+    app.get("/ping", || async { "pong" }).unwrap();
+    app.get("/big", || async { "x".repeat(200 * 1024) })
+        .unwrap();
+    app.post("/len", |mut ctx: Context| async move {
+        let bytes = ctx.bytes().await?;
+        Ok::<_, AppError>(bytes.len().to_string())
+    })
+    .unwrap();
+    app.get("/calls", |Service(calls): Service<Calls>| async move {
+        calls.0.load(Ordering::SeqCst).to_string()
+    })
+    .unwrap();
+    // A streamed body: only Hyper can write it, after the handler has already run.
+    app.get("/stream", |Service(calls): Service<Calls>| async move {
+        calls.0.fetch_add(1, Ordering::SeqCst);
+        let chunks = ["a", "b", "c"]
+            .into_iter()
+            .map(|piece| Ok::<_, io::Error>(Frame::data(Bytes::from(piece))));
+        Response::new(HttpBody::new(StreamBody::new(futures_util::stream::iter(
+            chunks,
+        ))))
+    })
+    .unwrap();
+    app.get("/nap", || async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        "nap"
+    })
+    .unwrap();
+    // A handler that waits, and tells when it is dropped.
+    app.get("/slow", |Service(calls): Service<Calls>| async move {
+        struct Dropped(Arc<Calls>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.0.fetch_add(100, Ordering::SeqCst);
+            }
+        }
+        let _guard = Dropped(calls);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        "late"
+    })
+    .unwrap();
+    // The handler asks for the connection to be closed.
+    app.get("/close", || async {
+        Response::text("bye").with_header(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("close"),
+        )
+    })
+    .unwrap();
+    app
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// A socket and the bytes read from it and not yet parsed into an answer.
+struct Client {
+    stream: TcpStream,
+    pending: Vec<u8>,
+}
+
+impl Client {
+    async fn connect(server: &TestServer) -> Self {
+        let stream = TcpStream::connect(server.addr()).await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        Self {
+            stream,
+            pending: Vec::new(),
+        }
+    }
+
+    async fn send(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).await.unwrap();
+    }
+
+    async fn more(&mut self) -> bool {
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.stream.read_buf(&mut self.pending),
+        )
+        .await
+        .expect("the server answers within 5 s")
+        .unwrap_or(0);
+        read > 0
+    }
+
+    /// The next answer on the connection, or `None` if the server closed it first.
+    async fn answer(&mut self) -> Option<Answer> {
+        let head_end = loop {
+            if let Some(at) = find(&self.pending, b"\r\n\r\n") {
+                break at;
+            }
+            if !self.more().await {
+                return None;
+            }
+        };
+        let head = String::from_utf8(self.pending[..head_end].to_vec()).unwrap();
+        self.pending.drain(..head_end + 4);
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .unwrap()
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let headers: Vec<(String, String)> = lines
+            .map(|line| {
+                let (name, value) = line.split_once(':').unwrap();
+                (name.trim().to_owned(), value.trim().to_owned())
+            })
+            .collect();
+        let mut answer = Answer {
+            status,
+            headers,
+            body: Vec::new(),
+        };
+        let chunked = answer
+            .header("transfer-encoding")
+            .is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
+        let length = answer.header("content-length").map(|v| v.parse().unwrap());
+        if chunked {
+            answer.body = self.chunked_body().await;
+        } else if let Some(length) = length {
+            while self.pending.len() < length {
+                assert!(self.more().await, "connection closed inside a body");
+            }
+            answer.body = self.pending.drain(..length).collect();
+        } else if answer.status != 204 && answer.status != 304 && answer.status >= 200 {
+            while self.more().await {}
+            answer.body = std::mem::take(&mut self.pending);
+        }
+        Some(answer)
+    }
+
+    async fn chunked_body(&mut self) -> Vec<u8> {
+        let mut body = Vec::new();
+        loop {
+            let line_end = loop {
+                if let Some(at) = find(&self.pending, b"\r\n") {
+                    break at;
+                }
+                assert!(self.more().await, "connection closed inside chunks");
+            };
+            let size = usize::from_str_radix(
+                std::str::from_utf8(&self.pending[..line_end])
+                    .unwrap()
+                    .trim(),
+                16,
+            )
+            .unwrap();
+            self.pending.drain(..line_end + 2);
+            while self.pending.len() < size + 2 {
+                assert!(self.more().await, "connection closed inside a chunk");
+            }
+            body.extend(self.pending.drain(..size));
+            self.pending.drain(..2);
+            if size == 0 {
+                return body;
+            }
+        }
+    }
+
+    /// Whether the server closes the connection within `within` (everything still unread is discarded).
+    async fn closed_within(&mut self, within: Duration) -> bool {
+        let mut sink = [0u8; 1024];
+        tokio::time::timeout(within, async {
+            loop {
+                match self.stream.read(&mut sink).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+const PING: &[u8] = b"GET /ping HTTP/1.1\r\nHost: t\r\n\r\n";
+
+async fn start(config: ServerConfig) -> TestServer {
+    TestServer::start(app(config)).await.unwrap()
+}
+
+#[tokio::test]
+async fn keep_alive_pipelining_and_split_requests_are_answered_in_order() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+
+    // One request, then three in one write.
+    client.send(PING).await;
+    let first = client.answer().await.unwrap();
+    assert_eq!((first.status, first.text().as_str()), (200, "pong"));
+    assert_eq!(first.header("content-length"), Some("4"));
+    assert!(first.header("date").is_some_and(|d| d.ends_with(" GMT")));
+    assert!(first.header("x-request-id").is_some());
+
+    let mut burst = Vec::new();
+    burst.extend_from_slice(PING);
+    burst.extend_from_slice(b"GET /nope HTTP/1.1\r\nHost: t\r\n\r\n");
+    burst.extend_from_slice(PING);
+    client.send(&burst).await;
+    let statuses: Vec<u16> = [
+        client.answer().await.unwrap(),
+        client.answer().await.unwrap(),
+        client.answer().await.unwrap(),
+    ]
+    .iter()
+    .map(|a| a.status)
+    .collect();
+    assert_eq!(statuses, [200, 404, 200]);
+
+    // A request that arrives a few bytes at a time, with its body in a later segment.
+    let request = b"POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 11\r\n\r\nhello world";
+    for piece in request.chunks(7) {
+        client.send(piece).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let split = client.answer().await.unwrap();
+    assert_eq!((split.status, split.text().as_str()), (200, "11"));
+
+    // The connection is still usable, and large responses (written head and body apart) are intact.
+    client.send(b"GET /big HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    let big = client.answer().await.unwrap();
+    assert_eq!((big.status, big.body.len()), (200, 200 * 1024));
+    client.send(PING).await;
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_the_loop_does_not_take_is_still_served_by_hyper_on_the_same_connection() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+
+    // A fast request first, then a chunked body (Hyper), then fast ones again on what is now Hyper's connection.
+    client.send(PING).await;
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+    client
+        .send(
+            b"POST /len HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        )
+        .await;
+    assert_eq!(client.answer().await.unwrap().text(), "5");
+    client.send(PING).await;
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+
+    // A body above what the loop waits for, absolute-form, and `Expect: 100-continue` (the interim response is read
+    // and skipped).
+    let body = "z".repeat(100 * 1024);
+    client
+        .send(
+            format!(
+                "POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await;
+    assert_eq!(client.answer().await.unwrap().text(), "102400");
+    client
+        .send(b"GET http://t/ping HTTP/1.1\r\nHost: t\r\n\r\n")
+        .await;
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+    client
+        .send(
+            b"POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\nhi",
+        )
+        .await;
+    let mut answer = client.answer().await.unwrap();
+    if answer.status == 100 {
+        answer = client.answer().await.unwrap();
+    }
+    assert_eq!((answer.status, answer.text().as_str()), (200, "2"));
+
+    // HTTP/1.0 and `Connection: close` end the connection after the answer.
+    for request in [
+        &b"GET /ping HTTP/1.0\r\n\r\n"[..],
+        b"GET /ping HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        b"GET /close HTTP/1.1\r\nHost: t\r\n\r\n",
+    ] {
+        let mut once = Client::connect(&server).await;
+        once.send(request).await;
+        let answer = once.answer().await.unwrap();
+        assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(request));
+        assert!(
+            once.closed_within(Duration::from_secs(2)).await,
+            "{} must end the connection",
+            String::from_utf8_lossy(request)
+        );
+    }
+    // `Connection: keep-alive` is the default spelled out; the connection stays open.
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: t\r\nConnection: keep-alive\r\n\r\n")
+        .await;
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_handler_whose_response_needs_hyper_runs_once_and_the_connection_goes_on() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+
+    // The streamed response is written by Hyper; the request after it, pipelined in the same write, is answered too.
+    let mut burst = Vec::new();
+    burst.extend_from_slice(b"GET /stream HTTP/1.1\r\nHost: t\r\n\r\n");
+    burst.extend_from_slice(PING);
+    client.send(&burst).await;
+    let streamed = client.answer().await.unwrap();
+    assert_eq!((streamed.status, streamed.text().as_str()), (200, "abc"));
+    assert_eq!(streamed.header("transfer-encoding"), Some("chunked"));
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+
+    // Exactly one call, even though the request was replayed through Hyper.
+    client.send(b"GET /calls HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    assert_eq!(client.answer().await.unwrap().text(), "1");
+    client
+        .send(b"GET /stream HTTP/1.1\r\nHost: t\r\n\r\n")
+        .await;
+    assert_eq!(client.answer().await.unwrap().text(), "abc");
+    client.send(b"GET /calls HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    assert_eq!(client.answer().await.unwrap().text(), "2");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn broken_requests_get_hyper_s_answers() {
+    let server = start(ServerConfig::default()).await;
+    for (request, expected) in [
+        (&b"GET /ping HTTP/1.1\r\nBad Header\r\n\r\n"[..], 400),
+        (
+            b"GET /ping HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nx",
+            400,
+        ),
+        (
+            b"GET /ping HTTP/1.1\r\nHost: t\r\nContent-Length: abc\r\n\r\n",
+            400,
+        ),
+        (b"GET /ping HTTP/9.9\r\nHost: t\r\n\r\n", 400),
+        (b"\x00\x01\x02\r\n\r\n", 400),
+    ] {
+        let mut client = Client::connect(&server).await;
+        client.send(request).await;
+        let answer = client.answer().await.unwrap();
+        assert_eq!(
+            answer.status,
+            expected,
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_heads_and_bodies_keep_their_limits() {
+    let mut config = ServerConfig::default();
+    config.max_header_bytes = 8192;
+    config.max_body_bytes = 1024;
+    let server = start(config).await;
+
+    let mut client = Client::connect(&server).await;
+    client
+        .send(
+            format!(
+                "GET /ping HTTP/1.1\r\nHost: t\r\nX-Big: {}\r\n\r\n",
+                "a".repeat(12_000)
+            )
+            .as_bytes(),
+        )
+        .await;
+    assert_eq!(client.answer().await.unwrap().status, 431);
+
+    let mut client = Client::connect(&server).await;
+    client
+        .send(b"POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 5000\r\n\r\n")
+        .await;
+    assert_eq!(client.answer().await.unwrap().status, 413);
+
+    // Within the limits, on a fresh connection, nothing changed.
+    let mut client = Client::connect(&server).await;
+    client
+        .send(b"POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 1024\r\n\r\n")
+        .await;
+    client.send(&[b'x'; 1024]).await;
+    assert_eq!(client.answer().await.unwrap().text(), "1024");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_and_stalled_connections_are_closed_by_the_header_timeout() {
+    let mut config = ServerConfig::default();
+    config.header_read_timeout = Duration::from_millis(300);
+    let server = start(config).await;
+
+    // Idle after a request: closed when the timeout runs out, not before.
+    let mut idle = Client::connect(&server).await;
+    idle.send(PING).await;
+    assert_eq!(idle.answer().await.unwrap().text(), "pong");
+    let started = Instant::now();
+    assert!(idle.closed_within(Duration::from_secs(3)).await);
+    assert!(started.elapsed() >= Duration::from_millis(200));
+
+    // A head that never ends, and a body that never arrives, are cut off too.
+    for partial in [
+        &b"GET /ping HTTP/1.1\r\nHost: t\r\nX-Slow: "[..],
+        b"POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nabc",
+    ] {
+        let mut stalled = Client::connect(&server).await;
+        stalled.send(partial).await;
+        assert!(stalled.closed_within(Duration::from_secs(3)).await);
+    }
+
+    // Requests that keep arriving keep the connection alive well past one timeout period.
+    let mut busy = Client::connect(&server).await;
+    for _ in 0..6 {
+        busy.send(PING).await;
+        assert_eq!(busy.answer().await.unwrap().text(), "pong");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn graceful_shutdown_closes_idle_connections_and_finishes_requests_in_flight() {
+    let server = start(ServerConfig::default()).await;
+    let mut idle = Client::connect(&server).await;
+    idle.send(PING).await;
+    assert_eq!(idle.answer().await.unwrap().text(), "pong");
+
+    let started = Instant::now();
+    let shutdown = tokio::spawn(server.shutdown());
+    assert!(
+        idle.closed_within(Duration::from_secs(5)).await,
+        "an idle keep-alive connection must not hold the shutdown"
+    );
+    shutdown.await.unwrap().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn concurrent_connections_do_not_interfere() {
+    let server = Arc::new(start(ServerConfig::default()).await);
+    let mut tasks = Vec::new();
+    for worker in 0..16 {
+        let server = Arc::clone(&server);
+        tasks.push(tokio::spawn(async move {
+            let mut client = Client::connect(&server).await;
+            for round in 0..50 {
+                if (worker + round) % 5 == 0 {
+                    let body = "q".repeat(round + 1);
+                    client
+                        .send(
+                            format!(
+                                "POST /len HTTP/1.1\r\nHost: t\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    assert_eq!(
+                        client.answer().await.unwrap().text(),
+                        (round + 1).to_string()
+                    );
+                } else {
+                    client.send(PING).await;
+                    assert_eq!(client.answer().await.unwrap().text(), "pong");
+                }
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    Arc::into_inner(server).unwrap().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_cancels_the_handler_it_was_waiting_for() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    client.send(b"GET /slow HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut probe = Client::connect(&server).await;
+    probe.send(b"GET /calls HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    assert_eq!(
+        probe.answer().await.unwrap().text(),
+        "100",
+        "the handler future must be dropped when the peer closes"
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn requests_pipelined_while_a_handler_waits_are_not_lost() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    client.send(b"GET /nap HTTP/1.1\r\nHost: t\r\n\r\n").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Arrives while /nap is still running, in two pieces.
+    client.send(&PING[..10]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    client.send(&PING[10..]).await;
+    assert_eq!(client.answer().await.unwrap().text(), "nap");
+    assert_eq!(client.answer().await.unwrap().text(), "pong");
+    server.shutdown().await.unwrap();
+}

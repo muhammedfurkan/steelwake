@@ -8,7 +8,7 @@ doğrulanır ve ilk istekten önce dondurulur.
 * **Tek bir kelime dağarcığı:** `App`, `Module`, `Plugin`, `Context`, `Response`, `AppError`, `Result`, `State`, `Body`, `Path`, `Query`, `Service`.
 * **Açık ve öngörülebilir:** kayıt bildirimseldir, istek sırası belgelenmiştir; yansıma (reflection), global service locator veya gizli ağ çağrısı yoktur.
 * **Tipli handler'lar ve `Context` handler'ları tek bir pipeline'ı paylaşır.** Düz `async fn` handler'lar; şema derive'ları dışında makrolar isteğe bağlıdır.
-* **Küçük çekirdek, eklemeli feature'lar.** Özel HTTP ayrıştırıcısı, kriptografi, async runtime, ORM veya kuyruk protokolü yok: Hyper, Tokio, Tower, rustls (`ring`), sqlx.
+* **Küçük çekirdek, eklemeli feature'lar.** Özel HTTP ayrıştırıcısı, kriptografi, async runtime, ORM veya kuyruk protokolü yok: Hyper, `httparse`, Tokio, Tower, rustls (`ring`), sqlx. Steelwake'in kendi yazdığı tek HTTP/1.1 çerçeveleme parçası, sade istek için küçük bir bağlantı döngüsüdür; geri kalan her şey Hyper'indir ([ADR 0029](../adr/0029-http1-connection-loop.md), İngilizce).
 * **Production'da değil, başlangıçta başarısız ol:** eksik provider'lar, bağımlılık döngüleri, yinelenen rotalar ve geçersiz yapılandırma, sunucu dinlemeye başlamadan önce `build` tarafından bildirilir.
 * **Kullanıcı girdisinde panic yok**, her şey sınırlı (gövdeler, başlıklar, kuyruklar, uçuştaki istekler, zaman aşımları), hatalar temizlenmiş.
 * **Türetilmiş metadata:** OpenAPI belgesi, TypeScript SDK ve agent manifest'i kayıtlardan, deterministik biçimde ve gizli bilgi içermeden üretilir.
@@ -17,7 +17,8 @@ doğrulanır ve ilk istekten önce dondurulur.
 
 ```text
 TCP / TLS accept
-  -> Hyper (HTTP/1.1 or HTTP/2)
+  -> HTTP/1.1: sade istekler için hafif bağlantı döngüsü, geri kalan her şey (ve Hyper devraldıktan sonra
+     bağlantının geri kalanı) için Hyper; HTTP/2: Hyper
   -> AppService, one Tower service
        1. request id and admission control (load shedding, 503 + Retry-After)
        2. route resolution (404, 405, OPTIONS, HEAD)

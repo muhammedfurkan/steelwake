@@ -67,3 +67,7 @@ python3 chart.py results/<name>          # throughput.svg, standard library only
   0.92–1.11×, ahead of Axum on every route of the server-bound run; still behind a thread-per-core Hyper and Actix, so **the goal was not met**. Other tenants were running;
   `background-load.log` samples them. Every benchmark application also has an optional `mimalloc` Cargo feature
   (`cargo build --release --features mimalloc`) used to check that a different allocator does not help (ADR 0028).
+* `results/2026-11-27-linux-epyc-4`: the same Linux VM after the HTTP/1 connection loop (`docs/adr/0029-http1-connection-loop.md`), same six servers, commands
+  and protocol as `linux-epyc-2`/`-3` (`standard/` and `server-bound/`, 5 runs of 8 s, 2 s warm-up; no `background-load.log` was sampled this time). Server-bound run, quotient to the
+  multi-threaded raw Hyper: Steelwake 0.93–1.09× (default runtime) and 1.05–1.28× (thread-per-core), ahead of Axum on every route in both; against Actix level or ahead on five of six
+  routes in thread-per-core mode; **2–5 % behind a bare thread-per-core Hyper on five routes**, so the goal of beating every configuration is not met. In the standard run, capped by the load generator, all servers are within a few percent.

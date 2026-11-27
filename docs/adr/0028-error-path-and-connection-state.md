@@ -85,7 +85,7 @@ Profiles of the same route (`GET /`, thread-per-core, 2 pinned cores, 6 s window
   of six routes in the server-bound setup.
 * Closing the rest needs changes of kind rather than degree: an own HTTP/1 fast path on `httparse` that does not build an
   `http::Request` (and therefore needs a lazy header API), or batching system calls with `io_uring` (a large, Linux-only platform
-  surface that many container sandboxes block). Both change the architecture and are not started; they need a maintainer decision.
+  surface that many container sandboxes block). Both change the architecture and are not started; they need a maintainer decision. (The first was taken up in [ADR 0029](0029-http1-connection-loop.md).)
 * Code quality, in the same change set: the workspace lints now include `missing_errors_doc`, `missing_panics_doc`, `doc_markdown`,
   `too_many_lines`, `cognitive_complexity` and the rustdoc lints, enforced by `scripts/gate.sh` and CI with `-D warnings`; long functions
   were split into named helpers; `.githooks/` and `scripts/install-hooks.sh` run formatting, clippy and the documentation checks before
