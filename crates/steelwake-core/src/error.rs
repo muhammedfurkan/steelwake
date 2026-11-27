@@ -388,7 +388,7 @@ struct ProblemCache {
     last_miss: Option<ProblemKey>,
 }
 
-struct ProblemTemplate {
+pub(crate) struct ProblemTemplate {
     key: ProblemKey,
     json: Vec<u8>,
     instance: usize,
@@ -408,7 +408,17 @@ impl ProblemTemplate {
             status: problem.status,
             type_uri: Prefixed(problem.type_uri.0, problem.type_uri.1),
         };
-        let json = serde_json::to_vec(&empty).ok()?;
+        Self::from_json(key, serde_json::to_vec(&empty).ok()?)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn fixed(code: &'static ErrorCode, detail: &'static str) -> Option<Self> {
+        let key = (code.id, code.title, code.status.as_u16(), detail);
+        let error = AppError::from_code(code, detail);
+        Self::from_json(key, error.render_body("", false).as_ref().to_vec())
+    }
+
+    fn from_json(key: ProblemKey, json: Vec<u8>) -> Option<Self> {
         // Match JSON field boundaries in the canonical serialization. Quotes inside field values are escaped.
         let marker = br#","instance":"urn:steelwake:request:","request_id":"","status":"#;
         let start = json
@@ -424,15 +434,22 @@ impl ProblemTemplate {
         })
     }
 
-    fn body(&self, request_id: &str) -> JsonBuffer {
-        let mut buf = JsonBuffer::new(self.json.len() + 2 * request_id.len());
-        let out = &mut buf.0;
+    pub(crate) fn body_len(&self, id: &str) -> usize {
+        self.json.len() + 2 * id.len()
+    }
+
+    pub(crate) fn body(&self, request_id: &str) -> JsonBuffer {
+        let mut buf = JsonBuffer::new(self.body_len(request_id));
+        self.append(&mut buf.0, request_id);
+        buf
+    }
+
+    pub(crate) fn append(&self, out: &mut Vec<u8>, request_id: &str) {
         out.extend_from_slice(&self.json[..self.instance]);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(&self.json[self.instance..self.id]);
         out.extend_from_slice(request_id.as_bytes());
         out.extend_from_slice(&self.json[self.id..]);
-        buf
     }
 }
 

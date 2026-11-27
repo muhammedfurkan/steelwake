@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="930" height="410" viewBox="0 0 930 410" role="img" aria-labelledby="title desc">
+<title id="title">Steelwake versus the fastest rival in every race</title>
+<desc id="desc">Each cell shows the throughput difference and the fastest competing server in that repetition. Positive values are wins.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="system-ui,sans-serif" fill="#233449" font-size="13">
+<text x="18" y="29" font-size="19" font-weight="600">Steelwake throughput versus the fastest rival</text>
+<text x="18" y="52">Seven servers · two server vCPUs · 96 keep-alive connections</text>
+<text x="246" y="83" text-anchor="middle">Repetition 1</text>
+<text x="394" y="83" text-anchor="middle">Repetition 2</text>
+<text x="542" y="83" text-anchor="middle">Repetition 3</text>
+<text x="690" y="83" text-anchor="middle">Repetition 4</text>
+<text x="838" y="83" text-anchor="middle">Repetition 5</text>
+<text x="18" y="120">GET /</text>
+<rect x="175" y="94" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="245" y="113" text-anchor="middle" font-weight="600" fill="#135341">+5.8%</text>
+<text x="245" y="130" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="323" y="94" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="113" text-anchor="middle" font-weight="600" fill="#135341">+10.1%</text>
+<text x="393" y="130" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="471" y="94" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="113" text-anchor="middle" font-weight="600" fill="#135341">+13.9%</text>
+<text x="541" y="130" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="619" y="94" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="113" text-anchor="middle" font-weight="600" fill="#135341">+10.6%</text>
+<text x="689" y="130" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="767" y="94" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="113" text-anchor="middle" font-weight="600" fill="#135341">+1.1%</text>
+<text x="837" y="130" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<text x="18" y="171">GET /json</text>
+<rect x="175" y="145" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="245" y="164" text-anchor="middle" font-weight="600" fill="#135341">+0.1%</text>
+<text x="245" y="181" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="323" y="145" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="164" text-anchor="middle" font-weight="600" fill="#135341">+6.2%</text>
+<text x="393" y="181" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="471" y="145" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="164" text-anchor="middle" font-weight="600" fill="#135341">+6.3%</text>
+<text x="541" y="181" text-anchor="middle" font-size="12" fill="#135341">vs Hyper</text>
+<rect x="619" y="145" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="164" text-anchor="middle" font-weight="600" fill="#135341">+2.1%</text>
+<text x="689" y="181" text-anchor="middle" font-size="12" fill="#135341">vs Hyper</text>
+<rect x="767" y="145" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="164" text-anchor="middle" font-weight="600" fill="#135341">+13.1%</text>
+<text x="837" y="181" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<text x="18" y="222">GET /users/42?verbose=true</text>
+<rect x="175" y="196" width="141" height="45" rx="3" fill="#f9e1db"/>
+<text x="245" y="215" text-anchor="middle" font-weight="600" fill="#8b3527">-0.9%</text>
+<text x="245" y="232" text-anchor="middle" font-size="12" fill="#8b3527">vs Hyper TPC</text>
+<rect x="323" y="196" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="215" text-anchor="middle" font-weight="600" fill="#135341">+6.6%</text>
+<text x="393" y="232" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="471" y="196" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="215" text-anchor="middle" font-weight="600" fill="#135341">+14.2%</text>
+<text x="541" y="232" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="619" y="196" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="215" text-anchor="middle" font-weight="600" fill="#135341">+10.1%</text>
+<text x="689" y="232" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="767" y="196" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="215" text-anchor="middle" font-weight="600" fill="#135341">+0.5%</text>
+<text x="837" y="232" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<text x="18" y="273">POST /items (201)</text>
+<rect x="175" y="247" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="245" y="266" text-anchor="middle" font-weight="600" fill="#135341">+17.8%</text>
+<text x="245" y="283" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="323" y="247" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="266" text-anchor="middle" font-weight="600" fill="#135341">+21.9%</text>
+<text x="393" y="283" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="471" y="247" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="266" text-anchor="middle" font-weight="600" fill="#135341">+18.6%</text>
+<text x="541" y="283" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="619" y="247" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="266" text-anchor="middle" font-weight="600" fill="#135341">+17.4%</text>
+<text x="689" y="283" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="767" y="247" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="266" text-anchor="middle" font-weight="600" fill="#135341">+21.9%</text>
+<text x="837" y="283" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<text x="18" y="324">POST /items (422)</text>
+<rect x="175" y="298" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="245" y="317" text-anchor="middle" font-weight="600" fill="#135341">+9.4%</text>
+<text x="245" y="334" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="323" y="298" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="317" text-anchor="middle" font-weight="600" fill="#135341">+3.9%</text>
+<text x="393" y="334" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="471" y="298" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="317" text-anchor="middle" font-weight="600" fill="#135341">+7.3%</text>
+<text x="541" y="334" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="619" y="298" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="317" text-anchor="middle" font-weight="600" fill="#135341">+6.9%</text>
+<text x="689" y="334" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="767" y="298" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="317" text-anchor="middle" font-weight="600" fill="#135341">+11.7%</text>
+<text x="837" y="334" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<text x="18" y="375">GET /nope (404)</text>
+<rect x="175" y="349" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="245" y="368" text-anchor="middle" font-weight="600" fill="#135341">+12.0%</text>
+<text x="245" y="385" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="323" y="349" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="393" y="368" text-anchor="middle" font-weight="600" fill="#135341">+11.0%</text>
+<text x="393" y="385" text-anchor="middle" font-size="12" fill="#135341">vs Actix Web</text>
+<rect x="471" y="349" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="541" y="368" text-anchor="middle" font-weight="600" fill="#135341">+7.0%</text>
+<text x="541" y="385" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="619" y="349" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="689" y="368" text-anchor="middle" font-weight="600" fill="#135341">+16.4%</text>
+<text x="689" y="385" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+<rect x="767" y="349" width="141" height="45" rx="3" fill="#d9f1e8"/>
+<text x="837" y="368" text-anchor="middle" font-weight="600" fill="#135341">+2.0%</text>
+<text x="837" y="385" text-anchor="middle" font-size="12" fill="#135341">vs Hyper TPC</text>
+</g></svg>

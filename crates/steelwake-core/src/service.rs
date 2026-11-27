@@ -193,6 +193,18 @@ pub(crate) enum Unrouted {
 const NO_ROUTE: &str = "No route matches this path.";
 
 impl Unrouted {
+    #[cfg(feature = "server")]
+    pub(crate) fn fixed_template(&self) -> Option<&'static crate::error::ProblemTemplate> {
+        static MISSING: std::sync::LazyLock<Option<crate::error::ProblemTemplate>> =
+            std::sync::LazyLock::new(|| {
+                crate::error::ProblemTemplate::fixed(&codes::NOT_FOUND, NO_ROUTE)
+            });
+        match self {
+            Self::NotFound => MISSING.as_ref(),
+            Self::Other(_) => None,
+        }
+    }
+
     fn into_response(self) -> Response {
         match self {
             Self::NotFound => AppError::not_found(NO_ROUTE).into_response(),

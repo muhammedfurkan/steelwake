@@ -768,3 +768,112 @@ async fn json_bodies_are_checked_against_the_content_type_and_length_without_the
     assert_eq!(client.answer().await.unwrap().status, 415);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn buffered_single_body_obeys_the_json_limit_and_preserves_error_kinds() {
+    let mut config = ServerConfig::default();
+    config.max_json_bytes = 4;
+    let mut app = App::with_config(config);
+    app.post("/number", |Body(n): Body<u8>| async move { Json(n) })
+        .unwrap();
+    let server = TestServer::start(app).await.unwrap();
+    let mut client = Client::connect(&server).await;
+    for (input, status) in [
+        ("42", 200),
+        ("!", 400),
+        ("null", 422),
+        ("  42 ", 413),
+        ("7", 200),
+    ] {
+        client.send(format!("POST /number HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{input}", input.len()).as_bytes()).await;
+        let reply = client.answer().await.unwrap();
+        assert_eq!(reply.status, status, "{input}");
+        if status == 200 {
+            assert_eq!(reply.text(), input);
+        } else {
+            let problem: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(problem["status"], status);
+            assert_eq!(problem["request_id"].as_str(), reply.header("x-request-id"));
+        }
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn buffered_validation_stays_inside_the_panic_guard() {
+    #[derive(serde::Deserialize)]
+    struct Count(u8);
+
+    impl steelwake_core::schema::Validate for Count {
+        fn validate_at(
+            &self,
+            path: &mut steelwake_core::schema::FieldPath,
+            issues: &mut Vec<steelwake_core::FieldIssue>,
+        ) {
+            match self.0 {
+                0 => path.issue(issues, "zero", "A positive count is required.".to_owned()),
+                13 => panic!("private validator failure"),
+                _ => {}
+            }
+        }
+    }
+
+    let mut app = App::new();
+    app.post(
+        "/count",
+        |ValidatedBody(n): ValidatedBody<Count>| async move { Json(n.0) },
+    )
+    .unwrap();
+    let server = TestServer::start(app).await.unwrap();
+    let mut client = Client::connect(&server).await;
+    for (value, status) in [("0", 422), ("13", 500), ("7", 200)] {
+        client.send(format!("POST /count HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{value}", value.len()).as_bytes()).await;
+        let reply = client.answer().await.unwrap();
+        assert_eq!(reply.status, status);
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        match status {
+            422 => assert_eq!(body["errors"][0]["code"], "zero"),
+            500 => assert!(!reply.text().contains("private validator failure")),
+            _ => assert_eq!(body, 7),
+        }
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_route_wire_body_matches_the_public_problem_response() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    let longest_id = "x".repeat(128);
+    for id in ["a", longest_id.as_str(), "new.id-2"] {
+        client
+            .send(
+                format!("GET /missing HTTP/1.1\r\nHost: t\r\nX-Request-Id: {id}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await;
+        let actual = client.answer().await.unwrap();
+        let expected = AppError::not_found("No route matches this path.")
+            .into_problem_response(id)
+            .into_body()
+            .read_to_bytes(4096)
+            .await
+            .unwrap();
+        assert_eq!(actual.status, 404);
+        assert_eq!(actual.header("x-request-id"), Some(id));
+        assert_eq!(
+            actual.header("content-type"),
+            Some("application/problem+json")
+        );
+        assert_eq!(actual.body.as_slice(), &expected[..]);
+        assert_eq!(
+            actual
+                .header("content-length")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap(),
+            expected.len()
+        );
+    }
+    server.shutdown().await.unwrap();
+}

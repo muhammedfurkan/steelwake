@@ -1,0 +1,6 @@
+{"run": 1, "candidate": "before", "requests": 1320095, "read_calls": 1320191, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}
+{"run": 1, "candidate": "selected", "requests": 1400530, "read_calls": 1400626, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}
+{"run": 2, "candidate": "selected", "requests": 1454064, "read_calls": 1454160, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}
+{"run": 2, "candidate": "before", "requests": 1372722, "read_calls": 1372818, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}
+{"run": 3, "candidate": "before", "requests": 1319420, "read_calls": 1319516, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}
+{"run": 3, "candidate": "selected", "requests": 1417703, "read_calls": 1417799, "eagain": {"syscalls:sys_exit_read": 0, "syscalls:sys_exit_recvfrom": 0, "syscalls:sys_exit_recvmsg": 0, "syscalls:sys_exit_readv": 0}}

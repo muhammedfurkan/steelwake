@@ -4,33 +4,20 @@ The latest full-field run compares throughput on six HTTP/1.1 routes. Each route
 
 ## Latest Linux results
 
-Steelwake won **28/30 races on EPYC-Rome** and **23/30 on EPYC 9355P**. First place requires beating Hyper in both configurations, Axum, Actix Web, Fiber and Fastify in the same repetition. Each server used two vCPUs, with six separate client vCPUs and 96 persistent loopback connections. Both guests ran the same binaries, Node executable and Fastify packages. The 9355P guest started the benchmark with a one-minute load average of 0.12 and used a different kernel.
+Steelwake won **22/30** races on EPYC 9355P and **30/30** on EPYC-Rome. The preceding commit won 23/30 and 28/30, respectively. Both hosts ran the same release build. The rates below are five-run medians. Each win is one repetition in which Steelwake exceeded every rival.
 
-| Route | EPYC-Rome req/s | Firsts | EPYC 9355P req/s | Firsts |
+| Route | EPYC 9355P req/s | Wins | EPYC-Rome req/s | Wins |
 |---|---:|---:|---:|---:|
-| GET / | 184,588 | 5/5 | 354,698 | 4/5 |
-| GET /json | 178,238 | 5/5 | 347,164 | 3/5 |
-| GET /users/42?verbose=true | 172,960 | 4/5 | 363,124 | 5/5 |
-| POST /items (201) | 167,455 | 5/5 | 334,918 | 4/5 |
-| POST /items (422) | 167,028 | 4/5 | 323,448 | 3/5 |
-| GET /nope (404) | 180,794 | 5/5 | 364,637 | 4/5 |
+| Plaintext | 364,084 | 4/5 | 186,072 | 5/5 |
+| JSON | 391,833 | 3/5 | 187,235 | 5/5 |
+| Typed path/query | 353,877 | 4/5 | 180,110 | 5/5 |
+| POST (201) | 422,278 | 5/5 | 181,194 | 5/5 |
+| POST (422) | 366,920 | 3/5 | 177,162 | 5/5 |
+| 404 | 446,284 | 3/5 | 188,594 | 5/5 |
 
-Rates are five-run medians. The win counts use individual repetitions. Steelwake had the highest median throughput on each route on both hosts. Hyper TPC took the other two races on EPYC-Rome. On EPYC 9355P, Hyper TPC took five and default Hyper took two. The preceding EPYC-Rome run recorded 25/30. The current runs returned 106,697,976 and 219,564,208 expected responses with zero measured transport errors.
+On EPYC 9355P, the five-run median rose 12.9% for JSON, 13.4% for 422 and 22.4% for 404 compared with the preceding full-field run. Each of those routes won three repetitions. All 345,361,485 measured responses returned the expected status.
 
-[EPYC-Rome results, heatmap and samples](results/2026-11-27-linux-epyc-11/confirmation/results.md) · [EPYC 9355P results and samples](results/2026-11-27-linux-epyc-11/epyc-9355p/results.md) · [Code changes and comparisons with the preceding release](results/2026-11-27-linux-epyc-11/results.md).
-
-<details>
-<summary>Throughput difference from the fastest rival in each race</summary>
-
-**EPYC-Rome**
-
-![EPYC-Rome races](results/2026-11-27-linux-epyc-11/confirmation/races.svg)
-
-**EPYC 9355P**
-
-![EPYC 9355P races](results/2026-11-27-linux-epyc-11/epyc-9355p/races.svg)
-
-</details>
+[EPYC 9355P rankings and samples](results/2026-11-27-linux-epyc-12/epyc-9355p/results.md) · [EPYC-Rome rankings and samples](results/2026-11-27-linux-epyc-12/rome/results.md) · [Changes, pilots and remaining gaps](results/2026-11-27-linux-epyc-12/results.md).
 
 ## Participants and routes
 
@@ -66,6 +53,8 @@ The default race uses two server workers on vCPUs 8–9, six client threads on v
 
 <details>
 <summary>Historical charts, tables and protocols</summary>
+
+The preceding two-host comparison recorded 23/30 on EPYC 9355P and 28/30 on EPYC-Rome. [Results and data](results/2026-11-27-linux-epyc-11/results.md).
 
 ### Previous full-field comparison
 
