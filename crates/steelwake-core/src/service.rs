@@ -277,6 +277,15 @@ pub(crate) fn complete(
         *http_response.body_mut() = observed.observe(status, body);
     }
 
+    record_completion(span, started, status);
+    http_response
+}
+
+pub(crate) fn record_completion(
+    span: &tracing::Span,
+    started: Option<Instant>,
+    status: StatusCode,
+) {
     span.record("status", status.as_u16());
     if let Some(started) = started {
         span.in_scope(|| {
@@ -286,7 +295,6 @@ pub(crate) fn complete(
             );
         });
     }
-    http_response
 }
 
 /// Error rendering followed by the scope's `on_send` hooks.

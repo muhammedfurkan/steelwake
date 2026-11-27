@@ -299,6 +299,39 @@ async fn cached_captures_and_misses_follow_the_current_target() {
 }
 
 #[tokio::test]
+async fn a_suspended_handler_observes_the_same_id_as_the_wire() {
+    let mut app = App::new();
+    app.get("/id", |ctx: Context| async move {
+        tokio::task::yield_now().await;
+        ctx.request_id().to_owned()
+    })
+    .unwrap();
+    let server = TestServer::start(app).await.unwrap();
+    let mut client = Client::connect(&server).await;
+    let mut ids = Vec::new();
+    for supplied in [None, Some("client-id"), None] {
+        let extra = supplied
+            .map(|id| format!("x-request-id: {id}\r\n"))
+            .unwrap_or_default();
+        client
+            .send(format!("GET /id HTTP/1.1\r\nHost: t\r\n{extra}\r\n").as_bytes())
+            .await;
+        let reply = client.answer().await.unwrap();
+        let id = reply.header("x-request-id").unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.text(), id);
+        if let Some(expected) = supplied {
+            assert_eq!(id, expected);
+        } else {
+            assert_eq!(id.len(), 32);
+        }
+        ids.push(id.to_owned());
+    }
+    assert_ne!(ids[0], ids[2]);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn repeated_literal_route_reads_each_body_and_generates_a_new_id() {
     let server = start(ServerConfig::default()).await;
     let mut client = Client::connect(&server).await;

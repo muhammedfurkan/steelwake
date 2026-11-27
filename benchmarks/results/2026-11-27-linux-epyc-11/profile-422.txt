@@ -1,0 +1,18 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cpu-clock'
+# Event count (approx.): 9959730956
+#
+# Overhead,     Samples,Shared Object
+ 78.37% , 1163       ,[kernel.kallsyms]
+ 15.70% , 233        ,tested-release
+ 4.92%  , 73         ,libc.so.6
+ 1.01%  , 15         ,[vdso]
+
+
+#
+#
+{"connections":96,"duration_s":7.0,"errors":0,"latency_us":{"max":4223,"mean":593.775421702114,"p50":573,"p95":799,"p99":971},"loadgen_threads":6,"method":"POST","path":"/items","requests":1128996,"rps":161285.14285714287,"statuses":{"422":1128996}}

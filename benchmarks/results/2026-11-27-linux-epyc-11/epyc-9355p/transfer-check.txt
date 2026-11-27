@@ -1,0 +1,10 @@
+target/release/steelwake-app: OK
+target/release/hyper-raw: OK
+target/release/hyper-raw-tpc: OK
+target/release/actix-app: OK
+target/release/axum-app: OK
+target/release/loadgen: OK
+fiber/fiber-bench: OK
+fastify/package-lock.json: OK
+v24.20.0
+89af8424dd53e560b1933f87ba650d8bf57c83ca5a04600eefb31f416aabbae7  ../bin/node

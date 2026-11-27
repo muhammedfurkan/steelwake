@@ -17,7 +17,9 @@ use crate::error::{AppError, Result};
 /// boundary, where it is rendered as problem+json with the request ID.
 #[derive(Debug)]
 pub struct Response {
-    inner: http::Response<HttpBody>,
+    body: HttpBody,
+    status: StatusCode,
+    parts: Option<Box<http::response::Parts>>,
     error: Option<AppError>,
     standard: Option<ContentType>,
 }
@@ -26,7 +28,9 @@ impl Response {
     /// A `200 OK` response with the given body and no content type.
     pub fn new(body: impl Into<HttpBody>) -> Self {
         Self {
-            inner: http::Response::new(body.into()),
+            body: body.into(),
+            status: StatusCode::OK,
+            parts: None,
             error: None,
             standard: None,
         }
@@ -35,7 +39,7 @@ impl Response {
     /// A body-less response with the given status.
     pub fn empty(status: StatusCode) -> Self {
         let mut res = Self::new(HttpBody::empty());
-        *res.inner.status_mut() = status;
+        res.status = status;
         res
     }
 
@@ -67,7 +71,7 @@ impl Response {
     /// Replaces the status.
     #[must_use]
     pub fn with_status(mut self, status: StatusCode) -> Self {
-        *self.inner.status_mut() = status;
+        self.status = status;
         self
     }
 
@@ -80,32 +84,43 @@ impl Response {
 
     /// The status code.
     pub fn status(&self) -> StatusCode {
-        self.inner.status()
+        self.status
     }
 
     /// The headers.
     pub fn headers(&self) -> &HeaderMap {
         match self.standard {
             Some(kind) => kind.headers(),
-            None => self.inner.headers(),
+            None => {
+                static EMPTY: std::sync::OnceLock<HeaderMap> = std::sync::OnceLock::new();
+                self.parts
+                    .as_ref()
+                    .map_or_else(|| EMPTY.get_or_init(HeaderMap::new), |p| &p.headers)
+            }
         }
     }
 
     /// Mutable headers.
     pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        let parts = self
+            .parts
+            .get_or_insert_with(|| Box::new(http::Response::new(()).into_parts().0));
         if let Some(kind) = self.standard.take() {
-            self.inner.headers_mut().insert(
+            parts.headers.insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static(kind.as_str()),
             );
         }
-        self.inner.headers_mut()
+        &mut parts.headers
     }
 
     /// Builds a response from an `http::Response`.
     pub fn from_http(inner: http::Response<HttpBody>) -> Self {
+        let (parts, body) = inner.into_parts();
         Self {
-            inner,
+            status: parts.status,
+            body,
+            parts: Some(Box::new(parts)),
             error: None,
             standard: None,
         }
@@ -113,22 +128,39 @@ impl Response {
 
     /// Unwraps into the `http::Response`. A pending error is dropped; use only
     /// where the service boundary has already rendered it.
-    pub fn into_http(mut self) -> http::Response<HttpBody> {
-        self.headers_mut();
-        self.inner
+    pub fn into_http(self) -> http::Response<HttpBody> {
+        let mut response = match self.parts {
+            Some(parts) => http::Response::from_parts(*parts, self.body),
+            None => http::Response::new(self.body),
+        };
+        *response.status_mut() = self.status;
+        if let Some(kind) = self.standard {
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(kind.as_str()),
+            );
+        }
+        response
     }
 
     #[cfg(feature = "server")]
-    pub(crate) fn take_content_type(
-        &mut self,
-        deferred: bool,
-        is_head: bool,
-    ) -> Option<ContentType> {
-        if deferred && !is_head {
-            self.standard.take()
-        } else {
-            None
+    pub(crate) fn into_standard(
+        mut self,
+    ) -> Result<(StatusCode, ContentType, crate::body::WireBody), Self> {
+        if let Some(kind) = self.standard {
+            if self.parts.is_none()
+                && !self.status.is_informational()
+                && self.status != StatusCode::NO_CONTENT
+                && self.status != StatusCode::NOT_MODIFIED
+                && self.status.canonical_reason().is_some()
+            {
+                match self.body.into_wire_body() {
+                    Ok(bytes) => return Ok((self.status, kind, bytes)),
+                    Err(body) => self.body = body,
+                }
+            }
         }
+        Err(self)
     }
 
     pub(crate) fn from_error(error: AppError) -> Self {
@@ -156,9 +188,13 @@ impl Response {
             );
             None
         };
-        *self.inner.status_mut() = status;
-        *self.inner.headers_mut() = headers;
-        *self.inner.body_mut() = HttpBody::from(body);
+        self.status = status;
+        if !headers.is_empty() || self.parts.is_some() {
+            self.parts
+                .get_or_insert_with(|| Box::new(http::Response::new(()).into_parts().0))
+                .headers = headers;
+        }
+        self.body = HttpBody::from(body);
     }
 }
 
@@ -344,7 +380,7 @@ impl<T: IntoResponse> IntoResponse for (StatusCode, T) {
         let mut res = inner.into_response();
         // An error response keeps the status decided by the error.
         if res.error.is_none() {
-            *res.inner.status_mut() = status;
+            res.status = status;
         }
         res
     }
@@ -378,6 +414,28 @@ mod tests {
         drop(body);
         JSON_SCRATCH.with_borrow(|buf| assert!(buf.capacity() <= JSON_SCRATCH_LIMIT));
         assert_eq!(serialize_json(&"next").unwrap().as_ref(), br#""next""#);
+    }
+
+    #[test]
+    fn custom_response_metadata_survives_status_and_header_edits() {
+        let mut original = http::Response::builder()
+            .version(http::Version::HTTP_10)
+            .header("x-old", "one")
+            .body(HttpBody::from("body"))
+            .unwrap();
+        original.extensions_mut().insert(17_u32);
+        let response = Response::from_http(original)
+            .with_status(StatusCode::ACCEPTED)
+            .with_header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/custom"),
+            )
+            .into_http();
+        assert_eq!(response.version(), http::Version::HTTP_10);
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.headers()["x-old"], "one");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/custom");
+        assert_eq!(response.extensions().get::<u32>(), Some(&17));
     }
 
     #[test]

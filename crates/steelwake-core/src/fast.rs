@@ -130,7 +130,6 @@ pin_project! {
             work: Guarded<BoxFuture<'static, Response>>,
             admission: Admission,
             request_id: Arc<str>,
-            content_type: Option<crate::response::ContentType>,
             span: tracing::Span,
             is_head: bool,
             started: Option<Instant>,
@@ -139,9 +138,8 @@ pin_project! {
         },
         /// A request that matched no route, answered without ever being polled.
         Unrouted {
-            response: Option<http::Response<HttpBody>>,
+            response: Option<Reply>,
             request_id: Arc<str>,
-            content_type: Option<crate::response::ContentType>,
         },
         /// Anything else: the general pipeline.
         General {
@@ -362,7 +360,6 @@ impl ConnService {
                             is_head,
                             started,
                             defer_id,
-                            content_type: None,
                         });
                     }
                 }
@@ -374,21 +371,17 @@ impl ConnService {
                     let client_id = input.request_id();
                     let (request_id, span, started) = begin(inner, input.method(), client_id);
                     let _entered = span.enter();
-                    let mut response = response.render(&request_id, config);
-                    let content_type =
-                        response.take_content_type(defer_id, *input.method() == Method::HEAD);
+                    let response = response.render(&request_id, config);
                     return Ok(CallFuture::Unrouted {
-                        response: Some(complete(
+                        response: Some(finish(
                             response,
                             &request_id,
                             *input.method() == Method::HEAD,
-                            None,
                             &span,
                             started,
                             defer_id,
                         )),
                         request_id,
-                        content_type,
                     });
                 }
                 Lookup::Unrouted(_) => {}
@@ -423,39 +416,51 @@ fn begin(
     (request_id, span, started)
 }
 
-impl CallFuture {
-    /// The ID of the request, for a future of the short path (the general pipeline owns its own).
-    pub(crate) fn into_wire_fields(
-        self,
-    ) -> Option<(Arc<str>, Option<crate::response::ContentType>)> {
-        match self {
-            Self::Fast {
-                request_id,
-                content_type,
-                ..
-            }
-            | Self::Unrouted {
-                request_id,
-                content_type,
-                ..
-            } => Some((request_id, content_type)),
-            Self::General { .. } => None,
-        }
+pub(crate) enum Reply {
+    Buffered(Response),
+    Http(http::Response<HttpBody>),
+}
+
+fn finish(
+    response: Response,
+    id: &str,
+    is_head: bool,
+    span: &tracing::Span,
+    started: Option<Instant>,
+    buffered: bool,
+) -> Reply {
+    if buffered && !is_head {
+        crate::service::record_completion(span, started, response.status());
+        Reply::Buffered(response)
+    } else {
+        Reply::Http(complete(
+            response, id, is_head, None, span, started, buffered,
+        ))
     }
 }
 
-impl Future for CallFuture {
-    type Output = Result<http::Response<HttpBody>, Infallible>;
+impl CallFuture {
+    pub(crate) fn into_request_id(self) -> Option<Arc<str>> {
+        match self {
+            Self::Fast { request_id, .. } | Self::Unrouted { request_id, .. } => Some(request_id),
+            Self::General { .. } => None,
+        }
+    }
 
-    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+    pub(crate) fn poll_reply(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Result<Reply, Infallible>> {
         match self.project() {
-            CallProj::General { fut } => fut.as_mut().poll(cx),
+            CallProj::General { fut } => {
+                fut.as_mut().poll(cx).map(|result| result.map(Reply::Http))
+            }
             CallProj::Unrouted { response, .. } => {
                 Poll::Ready(Ok(response.take().unwrap_or_else(|| {
                     // Polled again after completing: a contract violation by the caller, answered rather than panicked.
                     let mut gone = http::Response::new(HttpBody::empty());
                     *gone.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
-                    gone
+                    Reply::Http(gone)
                 })))
             }
             CallProj::Fast {
@@ -466,7 +471,6 @@ impl Future for CallFuture {
                 is_head,
                 started,
                 defer_id,
-                content_type,
             } => {
                 // The span stays entered for the whole poll: the handler's events, error rendering and the
                 // completion event all belong to the request.
@@ -483,12 +487,23 @@ impl Future for CallFuture {
                     }
                     Guard::Elapsed => AppError::deadline_exceeded().into_response(),
                 };
-                let mut response = render(response, request_id, &admission.0.app.inner.config);
-                *content_type = response.take_content_type(*defer_id, *is_head);
-                Poll::Ready(Ok(complete(
-                    response, request_id, *is_head, None, span, *started, *defer_id,
+                let response = render(response, request_id, &admission.0.app.inner.config);
+                Poll::Ready(Ok(finish(
+                    response, request_id, *is_head, span, *started, *defer_id,
                 )))
             }
         }
+    }
+}
+
+impl Future for CallFuture {
+    type Output = Result<http::Response<HttpBody>, Infallible>;
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        self.poll_reply(cx).map(|result| {
+            result.map(|response| match response {
+                Reply::Http(response) => response,
+                Reply::Buffered(response) => response.into_http(),
+            })
+        })
     }
 }
