@@ -1,0 +1,59 @@
+Route post_invalid; separate three-second user-mode CPU samples at 397 Hz. Values below are exclusive and include compiler inlining.
+
+steelwake-tpc — 513 samples
+16.18%  steelwake_core::h1::run::<steelwake_core::stall::WriteStall<tokio::net::tcp::stream::TcpStream>>::{closure#0}
+3.31%  __send
+3.31%  0x0000000000188eb4
+2.92%  0x0000000000188d05
+2.53%  <steelwake_core::fast::ConnService>::try_fast::<steelwake_core::fast::BufferedHead, steelwake_core::body::HttpBody>::{closure#0}
+2.34%  <steelwake_app::create as steelwake_core::handler::Handler<(steelwake_core::extract::ViaRequest, steelwake_core::extract::Body<steelwake_app::NewItem>)>>::call::{closure#0}
+2.34%  <tokio::runtime::io::registration::Registration>::poll_ready
+2.34%  tokio::runtime::task::waker::wake_by_val
+2.14%  <steelwake_core::context::Context>::json::<steelwake_app::NewItem>::{closure#0}
+2.14%  <tokio::runtime::scheduler::current_thread::Context>::run_task
+2.14%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str
+2.14%  malloc
+2.14%  recv
+1.75%  core::ptr::drop_glue::<steelwake_core::context::Context>
+1.75%  http::header::map::hash_elem_using::<http::header::name::HeaderName>
+1.75%  <steelwake_core::error::AppError>::render_body
+1.36%  <http::header::map::HeaderMap>::try_insert2::<http::header::name::HeaderName>
+1.36%  tokio::runtime::task::raw::poll::<tokio_util::task::task_tracker::TrackedFuture<steelwake_core::server::launch<steelwake_core::server::serve_http1<steelwake_core::stall::WriteStall<tokio::net::tcp::stream::TcpStream>>::{closure#0}, steelwake_core::server::launch_connection::{closure#0}>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+1.36%  <steelwake_core::h1::CommonHead>::encode
+1.36%  steelwake_core::response::single_content_type
+1.36%  0x0000000000000c6a
+1.17%  <serde_json::read::SliceRead>::skip_to_escape
+1.17%  core::str::converts::from_utf8
+1.17%  <tokio_util::task::task_tracker::TrackedFuture<steelwake_core::server::launch<steelwake_core::server::serve_http1<steelwake_core::stall::WriteStall<tokio::net::tcp::stream::TcpStream>>::{closure#0}, steelwake_core::server::launch_connection::{closure#0}>::{closure#0}> as core::future::future::Future>::poll
+1.17%  0x0000000000188919
+
+hyper-tpc — 547 samples
+4.75%  hyper_raw_tpc::main::{closure#2}::{closure#0}::{closure#0}
+4.20%  malloc
+3.84%  hyper_raw_tpc::handle::{closure#0}
+3.84%  <hyper::proto::h1::io::Buffered<hyper_util::rt::tokio::TokioIo<tokio::net::tcp::stream::TcpStream>, hyper::proto::h1::encode::EncodedBuf<bytes::bytes::Bytes>>>::poll_flush
+3.84%  <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::encode
+3.11%  recv
+2.93%  <http::response::Builder>::and_then::<<http::response::Builder>::header<&str, &str>::{closure#0}>
+2.93%  <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::parse
+2.93%  writev
+2.74%  <hyper::body::incoming::Incoming as http_body::Body>::poll_frame
+2.19%  <http::header::map::HeaderMap>::try_append2::<http::header::name::HeaderName>
+2.19%  <hyper::proto::h1::dispatch::Dispatcher<hyper::proto::h1::dispatch::Server<hyper::service::util::ServiceFn<hyper_raw_tpc::handle, hyper::body::incoming::Incoming>, hyper::body::incoming::Incoming>, http_body_util::full::Full<bytes::bytes::Bytes>, hyper_util::rt::tokio::TokioIo<tokio::net::tcp::stream::TcpStream>, hyper::proto::h1::role::Server>>::poll_write
+2.19%  <tokio::runtime::io::registration::Registration>::poll_ready
+2.19%  <tokio::runtime::scheduler::current_thread::Context>::run_task
+2.01%  tokio::runtime::task::raw::poll::<hyper_raw_tpc::main::{closure#2}::{closure#0}::{closure#0}, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+1.65%  <serde_json::read::SliceRead as serde_json::read::Read>::parse_str
+1.65%  <alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::schedule
+1.65%  cfree
+1.46%  <hyper::body::chan::Sender>::try_send_data
+1.46%  <httparse::Request>::parse_with_config_and_uninit_headers
+1.46%  <http::header::name::HeaderName>::from_bytes
+1.28%  core::str::converts::from_utf8
+1.28%  tokio::runtime::task::waker::clone_waker
+1.28%  0x0000000000188eb4
+1.10%  httparse::parse_headers_iter_uninit
+1.10%  <hyper::proto::h1::conn::Conn<hyper_util::rt::tokio::TokioIo<tokio::net::tcp::stream::TcpStream>, bytes::bytes::Bytes, hyper::proto::h1::role::Server>>::write_head
+1.10%  <bytes::bytes_mut::BytesMut>::split_to
+1.10%  hyper::headers::te_is_trailers
+1.10%  httparse::simd::avx2::match_header_value_vectored

@@ -1,0 +1,4 @@
+tpc:slab               plaintext    rps=  11966  user=6.04us sys=30.18us per req  status=200:35899 err=0
+tpc:fair               plaintext    rps=  11584  user=7.19us sys=30.69us per req  status=200:34752 err=0
+tpc:fair               plaintext    rps=  12300  user=5.87us sys=29.81us per req  status=200:36901 err=0
+tpc:slab               plaintext    rps=  10672  user=6.25us sys=32.80us per req  status=200:32016 err=0

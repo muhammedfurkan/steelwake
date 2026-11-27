@@ -1,0 +1,12 @@
+tpc:before             path_query   rps= 184127  user=2.56us sys=8.32us per req  status=200:736511 err=0
+tpc:selected           path_query   rps= 160777  user=2.54us sys=9.90us per req  status=200:643110 err=0
+tpc:before             json         rps= 176225  user=2.02us sys=9.35us per req  status=200:704900 err=0
+tpc:selected           json         rps= 166457  user=2.28us sys=9.73us per req  status=200:665828 err=0
+tpc:before             not_found    rps= 170789  user=2.15us sys=9.56us per req  status=404:683157 err=0
+tpc:selected           not_found    rps= 169130  user=1.80us sys=10.00us per req  status=404:676520 err=0
+tpc:selected           path_query   rps= 171989  user=2.26us sys=9.37us per req  status=200:687958 err=0
+tpc:before             path_query   rps= 159439  user=2.53us sys=10.01us per req  status=200:637757 err=0
+tpc:selected           json         rps= 173124  user=2.29us sys=9.24us per req  status=200:692499 err=0
+tpc:before             json         rps= 183794  user=1.98us sys=8.90us per req  status=200:735178 err=0
+tpc:selected           not_found    rps= 173234  user=1.99us sys=9.58us per req  status=404:692939 err=0
+tpc:before             not_found    rps= 176295  user=1.93us sys=9.42us per req  status=404:705182 err=0

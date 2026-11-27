@@ -156,7 +156,7 @@ def environment(a):
             (f"Server and load generator share one machine; CPUs pinned with taskset (server {a.server_cpus}, load generator {a.loadgen_cpus})."
              if pinning else "Server and load generator share one machine and CPUs are not pinned (macOS cannot pin)."),
             "Closed loop: percentiles are service time under N concurrent keep-alive connections, not latency at a fixed arrival rate.",
-            "Fastify is one Node process (single event-loop thread); Fiber uses GOMAXPROCS=4; the Rust servers use 4 runtime workers.",
+            f"Rust servers use {a.workers} workers. Fiber uses GOMAXPROCS={a.workers}. Fastify uses its single Node process.",
             "Responses differ in headers (Steelwake adds x-request-id and date; see response_headers in raw.jsonl) and in error bodies (Steelwake: problem+json; others: empty).",
             "Debug builds are not used: all Rust binaries are release (thin LTO, codegen-units=1).",
         ],

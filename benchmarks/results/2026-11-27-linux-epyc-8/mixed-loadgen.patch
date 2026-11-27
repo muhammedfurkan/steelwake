@@ -1,0 +1,24 @@
+--- a/benchmarks/loadgen/src/main.rs
++++ b/benchmarks/loadgen/src/main.rs
+@@ -68,13 +68,18 @@
+         let _ = connection.await;
+     });
+     let body = args.body.clone().unwrap_or_default();
++    let targets: Vec<_> = (0..128).map(|i| format!("/users/{}?verbose={}", i + 1, i % 2 == 0)).collect();
++    let ids: Vec<_> = (0..128).map(|i| format!("mixed-{i}")).collect();
++    let mut index = 0;
+     while Instant::now() < end {
+         let request = Request::builder()
+             .method(args.method.as_str())
+-            .uri(&args.path)
++            .uri(&targets[index])
+             .header("host", "localhost")
+-            .header("content-type", "application/json")
+-            .body(Full::new(Bytes::from(body.clone())))
++            .header("content-type", "application/json");
++        let request = if index % 2 == 0 { request.header("x-request-id", &ids[index]) } else { request };
++        index = (index + 1) % targets.len();
++        let request = request.body(Full::new(Bytes::from(body.clone())))
+             .unwrap();
+         let started = Instant::now();
+         let outcome = async {

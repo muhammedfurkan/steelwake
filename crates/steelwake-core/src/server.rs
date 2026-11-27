@@ -492,7 +492,8 @@ impl CancelGate {
     }
 
     fn take_woken(&self) -> bool {
-        self.woken.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.woken.load(std::sync::atomic::Ordering::Acquire)
+            && self.woken.swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 }
 
@@ -535,12 +536,23 @@ where
     let forced = force.cancelled();
     let graceful_requested = graceful_signal.cancelled();
     tokio::pin!(forced, graceful_requested);
+    let mut registered = None::<std::task::Waker>;
     let stage = std::future::poll_fn(|cx| {
-        gate.task.register(cx.waker());
+        // Polls of the same connection usually come from the same task. Avoid writing the
+        // AtomicWaker on each one, but register again if the future moves to another task.
+        if !registered
+            .as_ref()
+            .is_some_and(|waker| waker.will_wake(cx.waker()))
+        {
+            gate.task.register(cx.waker());
+            registered = Some(cx.waker().clone());
+        }
         if let Poll::Ready(result) = connection.as_mut().poll(cx) {
             return Poll::Ready(Stage::Finished(result));
         }
         if gate.take_woken() {
+            // AtomicWaker::wake takes the registered waker. Re-arm it before polling the signals.
+            gate.task.register(cx.waker());
             let mut cancel_cx = std::task::Context::from_waker(&gate_waker);
             if forced.as_mut().poll(&mut cancel_cx).is_ready() {
                 return Poll::Ready(Stage::Forced);

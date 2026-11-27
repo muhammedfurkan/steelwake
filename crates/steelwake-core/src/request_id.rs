@@ -41,6 +41,15 @@ impl RequestIdGenerator {
     /// 32 lowercase hex digits, formatted on the stack so that the only allocation is the shared string itself.
     pub(crate) fn next(&self) -> Arc<str> {
         const HEX: &[u8; 16] = b"0123456789abcdef";
+        const PAIRS: [[u8; 2]; 256] = {
+            let mut table = [[0; 2]; 256];
+            let mut i = 0;
+            while i < table.len() {
+                table[i] = [HEX[i >> 4], HEX[i & 15]];
+                i += 1;
+            }
+            table
+        };
         // (thread number, per-thread count) is unique across the process; the keyed hash makes the ID unpredictable.
         // Every request used to bump one shared counter, a cache line all cores fought over.
         let n = LOCAL.with(|local| {
@@ -54,10 +63,11 @@ impl RequestIdGenerator {
         let a = self.state.hash_one(n);
         let b = self.state.hash_one(a ^ n.rotate_left(32));
         let mut buffer = [b'0'; 32];
-        for (half, value) in [a, b].into_iter().enumerate() {
-            for digit in 0..16 {
-                buffer[half * 16 + digit] = HEX[((value >> (60 - 4 * digit)) & 0xf) as usize];
-            }
+        for (pair, byte) in buffer
+            .chunks_exact_mut(2)
+            .zip(a.to_be_bytes().into_iter().chain(b.to_be_bytes()))
+        {
+            pair.copy_from_slice(&PAIRS[usize::from(byte)]);
         }
         std::str::from_utf8(&buffer).map_or_else(|_| Arc::from("0".repeat(32)), Arc::from)
     }

@@ -69,6 +69,15 @@ impl HttpBody {
         }
     }
 
+    #[cfg(feature = "server")]
+    pub(crate) fn buffered_len(&self) -> Option<usize> {
+        match &self.repr {
+            Repr::Empty => Some(0),
+            Repr::Bytes(bytes) => Some(bytes.len()),
+            Repr::Boxed(_) => None,
+        }
+    }
+
     /// The bytes of a body that is held in memory, or the body itself when it streams. Lets a transport that writes
     /// buffered responses itself avoid the asynchronous body interface for them.
     pub(crate) fn into_buffered(self) -> Result<Bytes, Self> {
@@ -123,6 +132,14 @@ impl HttpBody {
     /// Returns `413` ([`AppError::payload_too_large`]) when the body exceeds `limit` bytes, and a
     /// `BODY_READ_FAILED` error (with the transport error as its source) when reading the body fails.
     pub async fn read_to_bytes(self, limit: usize) -> Result<Bytes, AppError> {
+        match self.into_buffered() {
+            Ok(bytes) if bytes.len() <= limit => Ok(bytes),
+            Ok(_) => Err(AppError::payload_too_large(limit)),
+            Err(stream) => stream.collect_limited(limit).await,
+        }
+    }
+
+    async fn collect_limited(self, limit: usize) -> Result<Bytes, AppError> {
         match self.limited(limit).collect().await {
             Ok(collected) => Ok(collected.to_bytes()),
             Err(BodyError::LimitExceeded) => Err(AppError::payload_too_large(limit)),
@@ -254,6 +271,20 @@ mod tests {
         let nothing = HttpBody::new_limited(http_body_util::Empty::<Bytes>::new(), 0);
         assert!(nothing.is_end_stream());
         assert!(matches!(nothing.repr, Repr::Empty));
+    }
+
+    #[tokio::test]
+    async fn read_to_bytes_applies_the_same_limit_to_inline_and_streamed_bodies() {
+        let bytes = Bytes::from_static(b"hello");
+        let inline = HttpBody::from_bytes(bytes.clone());
+        let streamed = HttpBody::new(Full::new(bytes.clone()));
+        assert_eq!(inline.read_to_bytes(5).await.unwrap(), bytes);
+        assert_eq!(streamed.read_to_bytes(5).await.unwrap(), bytes);
+        let inline = HttpBody::from_bytes(bytes.clone());
+        let streamed = HttpBody::new(Full::new(bytes));
+        assert_eq!(inline.read_to_bytes(4).await.unwrap_err().status(), 413);
+        assert_eq!(streamed.read_to_bytes(4).await.unwrap_err().status(), 413);
+        assert!(HttpBody::empty().read_to_bytes(0).await.unwrap().is_empty());
     }
 
     #[tokio::test]

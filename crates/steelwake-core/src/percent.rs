@@ -46,7 +46,11 @@ fn forbidden(byte: u8) -> bool {
 /// Decodes one path parameter value. `allow_raw_slash` is true for wildcard
 /// captures, whose literal `/` separators are legitimate (an *encoded* slash is
 /// still rejected).
-pub(crate) fn decode_param(raw: &str, allow_raw_slash: bool) -> Result<String, DecodeError> {
+pub(crate) fn decode_param_into(
+    raw: &str,
+    allow_raw_slash: bool,
+    dest: &mut String,
+) -> Result<(), DecodeError> {
     let bytes = raw.as_bytes();
     if !bytes.contains(&b'%') {
         // Fast path: no escapes, so only raw-byte policy applies.
@@ -57,7 +61,8 @@ pub(crate) fn decode_param(raw: &str, allow_raw_slash: bool) -> Result<String, D
         {
             return Err(DecodeError::ForbiddenByte);
         }
-        return Ok(raw.to_owned());
+        raw.clone_into(dest);
+        return Ok(());
     }
 
     let mut out = Vec::with_capacity(bytes.len());
@@ -90,12 +95,19 @@ pub(crate) fn decode_param(raw: &str, allow_raw_slash: bool) -> Result<String, D
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| DecodeError::InvalidUtf8)
+    *dest = String::from_utf8(out).map_err(|_| DecodeError::InvalidUtf8)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode_param(raw: &str, allow_raw_slash: bool) -> Result<String, DecodeError> {
+        let mut result = String::new();
+        decode_param_into(raw, allow_raw_slash, &mut result)?;
+        Ok(result)
+    }
 
     #[test]
     fn decodes_plain_and_escaped() {

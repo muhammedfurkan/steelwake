@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veyra performans çalışması</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<body class="mx-auto max-w-5xl bg-white px-6 py-12 text-slate-900">
+<main class="space-y-8">
+  <header>
+    <p class="text-sm text-slate-600">27 Kasım 2026</p>
+    <h1 class="mt-1 text-3xl font-semibold">Veyra performans çalışması</h1>
+    <p class="mt-3">Veyra’nın HTTP/1.1 istek yolunu iyileştirmek ve Hyper ile Axum karşısında altı mevcut senaryoyu aynı koşullarda ölçmek.</p>
+  </header>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Başlangıç ve kararlar</h2>
+    <ul class="list-disc space-y-2 pl-5">
+      <li>Başlangıç kodu <code>4bf1012</code>. Ayrı bir release ikilisi saklandı. Karşılaştırma sunucuları, istekler ve yanıt sözleşmeleri aynı tutuldu.</li>
+      <li>Önceki Linux çalışmasında Veyra thread-per-core ile altı rotada Axum’un önündeydi. Aynı runtime düzenindeki yalın Hyper, özellikle hata rotalarında daha hızlıydı.</li>
+      <li>ADR 0031’deki inline istek kimliği ve io_uring deneyleri, önceki ölçümler bu yükte kazanç göstermediği için tekrarlanmadı.</li>
+    </ul>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Uygulanan değişiklikler</h2>
+    <ul class="list-disc space-y-2 pl-5">
+      <li>HTTP/1.1 ayrıştırıcısı doğrudan okuma tamponuna bakıyor. Eksik istek tamponda kalıyor. Tam istek ayrılırken sıradaki baytlar yerinde kalıyor. Hyper’a devirde bu parçalar tel sırasıyla birleştiriliyor. Başlığı tam ancak gövdesi eksik bir istekte geçersiz hedefi erken ayırmak için URI geçici olarak doğrulanıyor.</li>
+      <li><code>httparse</code> yalnızca okuduğu başlık yuvalarını dolduruyor. Rust tarafında <code>unsafe</code> kod eklenmedi. İstek hedefi <code>http::Uri</code> üzerinden doğrulanmaya devam ediyor.</li>
+      <li>Bağlantının kapatma sinyali için aynı görev uyandırıcısı yeniden kullanılıyor. Sinyal veya görev değiştiğinde kayıt yenileniyor.</li>
+      <li>Hazır gövdelerde <code>read_to_bytes</code> boyut sınırını yerinde denetliyor. Statik düz metin yanıtı baytlarını doğrudan kullanıyor.</li>
+      <li>Hazır ve tembel başlık durumları aynı alanda temsil ediliyor. ARM64 ölçümünde <code>RequestHead</code> 360→296 bayt, <code>Context</code> 400→336 bayt oldu.</li>
+      <li>JSON ve problem yanıtları iş parçacığı başına aynı geçici tamponu kullanıyor. 8 KiB sınırını aşan tampon yanıta devrediliyor. İç içe serileştirme kendi tamponunu kullanıyor.</li>
+    </ul>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Linux ölçüm düzeni</h2>
+    <p>AMD EPYC-Rome KVM sanal makinesinde sunucuya <code>8–9</code>, yük üretecine <code>10–15</code> vCPU’ları ayrıldı. İki sunucu işçisi, altı yük üreteci iş parçacığı ve 96 kalıcı HTTP/1.1 bağlantısı kullanıldı.</p>
+    <p>Hyper ve Axum ikilileri Veyra ile aynı Cargo kilit dosyasından ve release profiliyle derlendi. Python koşucu, her sunucu için ölçüm öncesi durum kodlarını ve başarılı işlevsel yanıtları doğruluyor. İstek başına hata kodu dağılımı ham ölçümde ayrıca denetleniyor.</p>
+    <p><a class="text-blue-700 underline" href="benchmarks/results/2026-11-27-linux-epyc-6/server-bound/results.md">İlk turun 126 örneği ve gecikme dağılımı</a> taşıma ve gövde değişikliklerini başlangıç sürümüyle karşılaştırır. İstek bağlamı ve JSON tamponu ikinci turda eklendi.</p>
+    <p>Karşılaştırma kapsamı loopback HTTP/1.1. Veyra’nın hata gövdeleri ve istek kimliği üretimi yanıtlarda yer alıyor. Diğer sunucuların hata yanıtları daha kısa. TLS, HTTP/2 ve gerçek ağ gecikmesi bu ölçüme dahil değil.</p>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Kompakt istek bağlamı çalışmasının sonucu</h2>
+    <p>Farklar medyan istek/s cinsinden. Veyra iki karşılaştırmada da thread-per-core modunda çalıştı. Hyper ve Axum sütunları kendi ölçüm turlarındaki Veyra ile karşılaştırıldı.</p>
+    <div class="overflow-x-auto">
+      <table class="w-full border-collapse text-left text-sm">
+        <thead><tr class="border-b border-slate-300"><th scope="col" class="p-2">Rota</th><th scope="col" class="p-2">Önceki Veyra’ya göre</th><th scope="col" class="p-2">Axum’a göre</th><th scope="col" class="p-2">Hyper thread-per-core’a göre</th></tr></thead>
+        <tbody class="divide-y divide-slate-200">
+          <tr><th scope="row" class="p-2 font-medium">GET /</th><td class="p-2">−%3,4</td><td class="p-2">+%28,4</td><td class="p-2">−%3,1</td></tr>
+          <tr><th scope="row" class="p-2 font-medium">GET /json</th><td class="p-2">≈%0</td><td class="p-2">+%50,0</td><td class="p-2">−%2,7</td></tr>
+          <tr><th scope="row" class="p-2 font-medium">GET /users/42?verbose=true</th><td class="p-2">+%0,8</td><td class="p-2">+%49,8</td><td class="p-2">+%0,1</td></tr>
+          <tr><th scope="row" class="p-2 font-medium">POST /items · 201</th><td class="p-2">+%0,8</td><td class="p-2">+%33,1</td><td class="p-2">+%10,4</td></tr>
+          <tr><th scope="row" class="p-2 font-medium">POST /items · 422</th><td class="p-2">+%2,3</td><td class="p-2">+%17,9</td><td class="p-2">−%5,6</td></tr>
+          <tr><th scope="row" class="p-2 font-medium">GET /nope · 404</th><td class="p-2">+%2,6</td><td class="p-2">+%20,1</td><td class="p-2">−%5,0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Son sürüm Axum’u altı rotada geçti. Eş düzenli Hyper’a karşı başarılı POST’ta +%10,4, tipli path/query rotasında başa baş ve diğer dört rotada geride. Hedef bu ölçümde tamamlanmadı. Başarılı POST’ta kullanıcı alanı CPU maliyeti Hyper’da 3,76 µs/istek, Veyra’da 2,96 µs/istek.</p>
+    <p>404’te Veyra’nın kullanıcı alanı maliyeti Hyper’dan yaklaşık 0,8 µs/istek daha yüksek. Bu, eş zamanlı yürüyen yönlendirme ve problem yanıtı işinin toplam farkı. Bir sonraki performans çalışması bu yolu ve tipli rota parametrelerinin tahsislerini ayrı ölçerek hedefleyebilir. Sistem CPU maliyeti çoğu rotada yaklaşık 9–10 µs/istek ile toplam sürenin büyük bölümünü oluşturdu.</p>
+    <p><a class="text-blue-700 underline" href="benchmarks/results/2026-11-27-linux-epyc-6/compact/results.md">Son sürümün 72 örneği, CPU maliyeti ve min–maks aralıkları</a></p>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Belirsizlikler</h2>
+    <ul class="list-disc space-y-2 pl-5">
+      <li><strong>Düşük.</strong> Bu düzenekte Axum’a karşı fark ve başarılı POST’ta Hyper’a karşı kazanç. 198 örneğin tamamında beklenen durum kodu ve sıfır yük üreteci hatası.</li>
+      <li><strong>Orta.</strong> Başlangıç sürümüne kıyasla küçük farklar. Son sürüm iki kısa tekrarla ölçüldü ve paylaşılan VM’de sonuç aralıkları çakışabiliyor.</li>
+      <li><strong>Yüksek.</strong> Tüm rotalarda Hyper’ı geçme hedefi bu koşullarda sağlanmadı. Sonuçların TLS, HTTP/2 ve gerçek ağ yüküne genellenebilirliği ölçülmedi.</li>
+    </ul>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Doğrulama</h2>
+    <p>Çalışma alanında tüm özelliklerle 588 test başarılı, 4 test atlandı. Core Clippy, biçim denetimi ve Rust 1.85 kütüphane derlemesi geçti.</p>
+    <p>Gövde sınırı hem hazır hem akışlı gövdede test edildi. HTTP/1.1 testleri parçalı istek, pipelining, Hyper’a devir ve bağlantı kapatmayı kapsıyor. JSON testleri iç içe serileştirmeyi ve büyük yanıttan sonra tamponun serbest kalmasını denetliyor.</p>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Hyper ile eş düzenli takip ölçümü</h2>
+    <p>Önceki çalışmanın son ikilisi karşılaştırma için çalışma ağacından yeniden derlendi. Bu turda statik hata metninin JSON gösterimi, istek verisi kullanmayan işleyiciler ve istek kimliğinin onaltılık yazımı ölçülüyor. Her turda üç sunucunun sırası değişiyor. İki sunucu işçisi ve 96 bağlantı kullanılıyor.</p>
+    <p>İlk 54 ölçümde sabit açıklamalı hata yanıtlarının kullanıcı alanı CPU medyanı 404 için 2,56→2,25 µs/istek, 422 için 3,43→3,00 µs/istek oldu. Genel JSON serileştirici, değişken hata ayrıntıları ve kaçış gerektiren istek kimlikleri için kullanılıyor.</p>
+    <p>İkinci aday, tek içerik türü başlığı taşıyan tamponlu yanıtlarda durum satırı, içerik türü ve uzunluğun yazılmış biçimini bağlantıda saklıyor. Saklanan içerik türü 128 baytla sınırlı. Gövde, tarih ve istek kimliği güncel yanıttan yazılıyor. Üçüncü aday HTTP/1.1 isteğinin başlık nesnesini yalnızca işleyici kullanacaksa oluşturuyor.</p>
+    <p>Tipli rotalarda bir işçi, tamamlanan istekten en fazla sekiz parametrelik bir listeyi alabiliyor. Yeni isteğin parametreleri doğrulanıp yeniden yazılıyor. Ad başına 128, değer başına 256 bayt kapasite sınırı var. Tipli rota deneyinde kullanıcı alanı maliyeti 3,18→2,79 µs/istek, medyan hız 157.905→163.951 istek/s oldu.</p>
+    <h3 class="font-semibold">Önceki turda seçilen ikililerin karşılaştırması</h3>
+    <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr><th>Rota</th><th>Veyra istek/s</th><th>Hyper istek/s</th><th>Fark</th></tr></thead><tbody><tr><th scope="row" class="p-2 font-medium">GET /</th><td class="p-2">172.280</td><td class="p-2">176.334</td><td class="p-2">-2.3%</td></tr>
+<tr><th scope="row" class="p-2 font-medium">GET /json</th><td class="p-2">166.162</td><td class="p-2">171.351</td><td class="p-2">-3.0%</td></tr>
+<tr><th scope="row" class="p-2 font-medium">GET /users/42?verbose=true</th><td class="p-2">163.835</td><td class="p-2">170.331</td><td class="p-2">-3.8%</td></tr>
+<tr><th scope="row" class="p-2 font-medium">POST /items (201)</th><td class="p-2">161.503</td><td class="p-2">144.666</td><td class="p-2">+11.6%</td></tr>
+<tr><th scope="row" class="p-2 font-medium">POST /items (422)</th><td class="p-2">161.365</td><td class="p-2">165.409</td><td class="p-2">-2.4%</td></tr>
+<tr><th scope="row" class="p-2 font-medium">GET /nope (404)</th><td class="p-2">176.583</td><td class="p-2">173.722</td><td class="p-2">+1.6%</td></tr></tbody></table></div>
+    <p>Her rotada üç tekrar ve medyan kullanıldı. Son turda 36 ölçüm, beklenen durum kodları ve sıfır yük üreteci hatası kaydedildi. 18 farklı istekte canlı yanıt gövdeleri ve istek kimlikleri aynı bağlantıda doğrulandı. Tüm çalışma alanında 590 test geçti, 4 test atlandı.</p>
+    <p><a class="text-blue-700 underline" href="benchmarks/results/2026-11-27-linux-epyc-7/results.md">Hyper karşılaştırmasının tüm turları ve ham ölçümleri</a></p>
+    <p>Son ölçümde Veyra altı rotanın ikisinde Hyper’ın önünde. Başarılı POST’ta +%11,6 ve 404’te +%1,6. En büyük açık −%3,8 ile tipli rota. JSON ve 422’de önceki deneyde görülen üstünlük son ölçümde tekrarlanmadı.</p>
+    <p>Belirsizlik başarılı POST için düşük, tekrar aralıkları çakışan küçük farklar için orta, başka donanım ve üretim yüklerine genelleme için yüksek.</p>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Tipli path/query ve bağlantı başlıkları</h2>
+    <p>Yeni turun başlangıcı, önceki turda seçilmiş kaynak ağacıdır. Path ve Query aynı ayrıştırıcılarla çalışıyor. Ara katman veya kanca gerektirmeyen tamponlu isteklerde bu iki çıkarıcı URI ve rota parametrelerini doğrudan kullanabiliyor. Ayrıştırma, hata yakalama ve süre sınırının içinde çalışıyor.</p>
+    <p>Ayrı deneyde aynı bağlantıda değişmeyen, izin verilen başlık alanlarının baytları karşılaştırılıyor. Metot ve istek hedefi her istekte httparse ile okunuyor. Gövde ve uygulama yanıtı her isteğe ait.</p>
+    <p>Bir sonraki adayda bağlantı, son eşleşen sabit rota şablonunu, metodunu ve standart istek satırını tutabiliyor. Eşleşmede kota ve kancalar her defasında denetleniyor. Ayrı bir adayda eşzamanlı istek kotasının sekiz adede kadar izni ayrı önbellek satırlarında tutuluyor. Kalan izinler ortak ve bir işçi ihtiyaç duyarsa diğer izinleri de kullanabiliyor. Sabit rota adayı üç tekrarda altı medyanın tamamında Hyper’ı geçti. Beş tekrarlı bağımsız doğrulama için bu ikili seçildi. Kota prototipi seçimden sonra çıkarıldı. Seçilen kod mevcut tek sayacı kullanıyor.</p>
+    <h3 class="font-semibold">Seçilen ikili ile bağımsız doğrulama</h3>
+    <p>Beş tekrarlı ikinci ölçümde Veyra medyanları altı rotada da Hyper’ın önünde. Düz metin +%7,8, JSON +%2,4, tipli path/query +%1,6, başarılı POST +%11,7, 422 +%7,9 ve 404 +%0,3. 60 ölçümde 40.098.266 beklenen durum kodu ve sıfır yük üreteci hatası kaydedildi.</p>
+    <p>Düz metin ve iki POST rotasında beş eşleştirmenin beşi Veyra lehine olduğu için belirsizlik düşük. Tipli rotada beş eşleştirmenin ikisi, JSON’da üçü Veyra lehine. 404’te aralıklar örtüşüyor. Bu küçük farklarda belirsizlik orta. TLS, HTTP/2 ve gerçek ağ koşullarına genellemede belirsizlik yüksek.</p>
+    <p>Bağlantı başına başlık kopyası en fazla 1.024 bayt; saklanacak sabit rota şablonu ile metot adının toplamı en fazla 512 bayt. Her istekte değişen istemci kimliği veya izin listesinin dışındaki bir başlık, başlık bölümünün yeniden ayrıştırılmasını gerektiriyor.</p>
+    <p><a class="text-blue-700 underline" href="benchmarks/results/2026-11-27-linux-epyc-8/results.md">Tur sonuçları, tekrar aralıkları ve ham kayıtlar</a></p>
+    <p>128 farklı kullanıcı kimliği, değişen verbose değeri ve isteklerin yarısında istemci istek kimliğiyle ek ölçüm yapıldı. Medyanlar Veyra 159.305, önceki Veyra 156.170, Hyper 154.720 istek/s. İstek başına kullanıcı alanı CPU maliyeti sırasıyla 2,96, 3,28 ve 2,66 µs. Seçilen ikiliyle tek bağlantıda 36 farklı başarı ve hata yanıtının içeriği de doğrulandı.</p>
+    <p>Seçilen kaynakla 87 test grubunda toplam 592 test ayrı koşularda geçti, 4 test atlandı. Tam çalışma alanı koşusunda Redis TLS bağlantısı başlatılırken hata görüldü. Aynı TLS test ikilisindeki 8 test seri tekrarda geçti. Kalan paketler ve dokümantasyon testleri ayrıca tamamlandı. Clippy, biçim ve Rust 1.85 kütüphane denetimleri geçti.</p>
+  </section>
+  <section class="space-y-3"><h2 class="text-xl font-semibold">Tekrar bazında Hyper karşılaştırması</h2>
+  <p>Hedef, beş eşleştirmede altı rotanın her birini kazanmak. Başlangıç ikilisi, önceki turda seçilmiş kaynak ağacından yeniden derlendi. CPU grupları, istemci, bağlantı sayısı ve yanıt sözleşmeleri korundu.</p>
+  <p>Bağlantı sık tekrarlanan kısa hedefler için doğrulanmış yönlendirme sonucunu ve en fazla sekiz parametreyi saklayabiliyor. Yeniden kullanım tam metot ve yol eşleşmesi gerektiriyor. URI yeniden kullanımında sorgu da eşleşmeli. En fazla 512 baytlık hedefler kabul ediliyor. Dinamik hedefler ve bulunamayan yollar ancak tekrar görüldüğünde kaydediliyor. Bu nedenle kısa sorgu metinleri bağlantı ömrü boyunca bellekte kalabilir. Saklanan yakalama adlarının uzunluğu uygulamanın tanımladığı rota şablonuna bağlıdır.</p>
+  <p>Tek içerik türü taşıyan yanıtlar işçi başına bir boş başlık tablosunu yeniden kullanabiliyor. Eşleşmeyen rotanın sabit hata açıklaması paylaşılıyor. İstek kimliği, hata belgesi ve gövde her çağrıda güncel istekten üretiliyor.</p><p>İlk ağacın 60 ölçümünde 27/30 eşleştirme kazanıldı. Tipli rota ve 404 her biri 5/5, JSON 4/5. Sonraki adaylarda baytları birebir aynı olan küçük gövdesiz isteklerde okuma tamponunu yeniden kullanma, işçiler arası kota çekişmesini azaltma ve yazma tamponunda sabit başlık alanlarını tutma ayrı deneyler olarak ele alındı.</p><p>Elemede rota/başlık tablosu adayı 27/30, okuma tamponu 24/30, kota adayı 24/30, yerinde yazılan yanıt başlığı 25/30 ve küçük JSON dilimleri 20/30 eşleşme kazandı. Bağımsız doğrulama için en yüksek sayıya ulaşan ilk ikili seçildi. Diğer dört deney teslim edilen çekirdeğe alınmadı.</p><p>Seçilen ikilinin ayrı Hyper doğrulamasında 30 eşleşmenin 21’i kazanıldı. JSON 1/5, tipli path/query 3/5 ve 404 5/5. Önceki Veyra’ya karşı iki doğrudan tekrarda üç öncelikli rotanın medyanları daha düşüktü. Değişken URI ve istemci başlığıyla ek yükte medyan hız 157.705→161.679 istek/s oldu. Bu rakamlar genel hızlanma iddiasının sınırını gösteriyor.</p>
+<p>Genişletilmiş yarışta yedi katılımcı var: Veyra, thread-per-core Hyper, varsayılan Hyper, Axum, Actix Web, Fiber ve Fastify. Her rota ve tekrarın birincisi, 96 bağlantı altında en yüksek istek/s ile belirleniyor. Veyra’nın birinciliği altı rakibin tamamından kesin olarak yüksek olmasını gerektiriyor. Fastify tek Node süreciyle, Fiber GOMAXPROCS=2 ile çalışıyor. Tüm sunucular aynı iki vCPU’ya sabitleniyor.</p><h3 class="font-semibold">Yedi katılımcı ile sonuç</h3>
+<p>30 yarışın 22’sini Veyra, 7’sini thread-per-core Hyper ve 1’ini Actix Web kazandı. Veyra varsayılan Hyper, Axum, Fiber ve Fastify’a karşı 30/30; Actix’e karşı 28/30; thread-per-core Hyper’a karşı 23/30 yaptı. İlk sırayı aldığı tekrar sayıları düz metin 4, JSON 2, tipli rota 5, başarılı POST 5, 422 yanıtı 2 ve 404 yanıtı 4.</p>
+<p>Rakibin ölçülen hızını sabit tutarsak, en kötü tekrarları yakalamak için düz metinde yaklaşık %8,0, 422’de %7,3, JSON’da %4,7, 404’te %0,1 ek istek/s gerekiyor. Üç tekrarlı ek JSON deneyinde tipli yanıt şeması medyanı 172.765→179.035 istek/s’ye taşıdı. Bu deney resmî sıralamaya dahil edilmedi.</p>
+<p>210 ölçümün tamamında beklenen HTTP durum kodları alındı. Her katılımcı için gecikmeler, sürümler, ham kayıtlar ve otuz yarışın ayrı sıraları <a class="text-blue-700 underline" href="benchmarks/results/2026-11-27-linux-epyc-9/field/results.md">tam saha raporunda</a>.</p>
+<p>Seçilen koda ait 593 test ayrı koşularda geçti; 4 test atlandı. Tam çalışma alanı koşularında yerel Redis/PostgreSQL/S3 TLS entegrasyonları aralıklı bağlantı veya başlangıç hatası verdi. İlgili testler tek başlarına geçti. Rust 1.85 kütüphane, biçim ve Clippy denetimleri geçti.</p></section>
+</main>
+</body>
+</html>

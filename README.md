@@ -270,6 +270,46 @@ SQLite ([RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459), [
 
 ## Benchmarks
 
+### Full Linux field
+
+Seven implementations competed on all six routes in five repetitions on the same EPYC-Rome VM. Steelwake finished strictly ahead of every rival in **22/30 races**. Each race ran one fresh process per participant in a seeded shuffled order. The servers shared the same two-vCPU allocation, and the load generator used six separate vCPUs and 96 keep-alive connections. Fastify used one Node process. The Rust servers used two workers and Fiber used `GOMAXPROCS=2`.
+
+| Route | Steelwake req/s | Fastest rival (median req/s) | Difference | First-place finishes | Ranks across repetitions |
+|---|---:|---|---:|---:|---|
+| GET / | 177,858 | Actix Web (162,812) | +9.2% | 4/5 | 1 · 1 · 1 · 1 · 3 |
+| GET /json | 166,385 | Hyper TPC (168,288) | -1.1% | 2/5 | 2 · 1 · 2 · 1 · 2 |
+| GET /users/42?verbose=true | 174,288 | Hyper TPC (166,440) | +4.7% | 5/5 | 1 · 1 · 1 · 1 · 1 |
+| POST /items (201) | 165,771 | Hyper TPC (147,390) | +12.5% | 5/5 | 1 · 1 · 1 · 1 · 1 |
+| POST /items (422) | 158,555 | Hyper TPC (161,036) | -1.5% | 2/5 | 2 · 2 · 2 · 1 · 1 |
+| GET /nope (404) | 185,338 | Hyper TPC (170,029) | +9.0% | 4/5 | 1 · 1 · 2 · 1 · 1 |
+
+The rival column compares medians. Ranks and first-place counts use individual repetitions. [All framework rates, race winners, latencies and raw measurements](benchmarks/results/2026-11-27-linux-epyc-9/field/results.md).
+
+![Throughput margin over the fastest rival in each race](benchmarks/results/2026-11-27-linux-epyc-9/field/races.svg)
+
+### Latest Linux comparison with thread-per-core Hyper
+
+Steelwake led Hyper in **21 of 30 paired throughput measurements** on the shared EPYC-Rome VM.
+Each server used two workers on vCPUs 8–9. The load generator used six threads on vCPUs 10–15 and 96 persistent HTTP/1.1 connections.
+Each pair used fresh release processes, one second of warm-up and four measured seconds. Server order alternated.
+The table shows medians of five runs and the number of repetitions in which Steelwake was faster.
+
+| Route | Steelwake req/s | Hyper req/s | Median difference | Paired wins | Worst pair |
+|---|---:|---:|---:|---:|---:|
+| GET / | 173,269 | 163,367 | +6.1% | 4/5 | -3.6% |
+| GET /json | 165,086 | 169,814 | -2.8% | 1/5 | -6.1% |
+| GET /users/42?verbose=true | 165,403 | 162,635 | +1.7% | 3/5 | -6.3% |
+| POST /items · 201 | 159,822 | 137,462 | +16.3% | 5/5 | +11.1% |
+| POST /items · 422 | 162,112 | 159,634 | +1.6% | 3/5 | -5.2% |
+| GET /nope · 404 | 184,111 | 169,423 | +8.7% | 5/5 | +3.8% |
+
+![Paired throughput differences for all six routes](benchmarks/results/2026-11-27-linux-epyc-9/paired.svg)
+
+Hyper serves pre-encoded JSON on the JSON GET route and empty error bodies. Steelwake serializes its JSON response and emits problem documents with request IDs.
+[Raw measurements, candidate results and methodology](benchmarks/results/2026-11-27-linux-epyc-9/results.md).
+
+### Earlier cross-framework measurements
+
 A closed-loop HTTP benchmark of the same six routes on Steelwake, raw Hyper, Axum, Actix Web, Fiber (Go) and Fastify (Node), release
 builds, 4 server workers, 64 keep-alive connections, median of 5 runs of 8 s, loopback. First on macOS (Apple M2 Pro, not pinned), then on Linux.
 

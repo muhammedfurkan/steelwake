@@ -71,3 +71,16 @@ python3 chart.py results/<name>          # throughput.svg, standard library only
   and protocol as `linux-epyc-2`/`-3` (`standard/` and `server-bound/`, 5 runs of 8 s, 2 s warm-up; no `background-load.log` was sampled this time). Server-bound run, quotient to the
   multi-threaded raw Hyper: Steelwake 0.93–1.09× (default runtime) and 1.05–1.28× (thread-per-core), ahead of Axum on every route in both; against Actix level or ahead on five of six
   routes in thread-per-core mode; **2–5 % behind a bare thread-per-core Hyper on five routes** (a follow-up run after ADR 0030, `results/2026-11-27-linux-epyc-5`, `server-bound/` only: Steelwake 0.90–1.09× default and 1.01–1.18× thread-per-core, 0.92–1.01× of a bare thread-per-core Hyper on five routes), so the goal of beating every configuration is not met. In the standard run, capped by the load generator, all servers are within a few percent.
+
+* `results/2026-11-27-linux-epyc-6` includes a [seven-configuration transport comparison](results/2026-11-27-linux-epyc-6/server-bound/results.md)
+  and [two follow-up waves for the compact request head and shared JSON scratch](results/2026-11-27-linux-epyc-6/compact/results.md).
+  On the pinned two-worker setup, the final thread-per-core build led Axum in all six routes by 18–50%. It led thread-per-core Hyper by 10.4% on the valid POST,
+  tied on the typed path/query route within measurement noise, and trailed it by 2.7–5.6% on the other four routes. The final comparisons used two short repetitions per route.
+
+* The [EPYC-Rome follow-up](results/2026-11-27-linux-epyc-7/results.md) tested handler dispatch, problem rendering, response encoding, deferred request construction and path parameter storage. In the final three-repeat comparison, Steelwake led thread-per-core Hyper by 11.6% on valid POST and 1.6% on 404. Its medians were 2.3–3.8% below Hyper on the other four routes.
+
+* In the [typed extraction and HTTP/1.1 follow-up](results/2026-11-27-linux-epyc-8/results.md), the selected build exceeded thread-per-core Hyper on all six throughput medians, both at selection and in an independent five-repeat confirmation. Confirmation differences ranged from +0.3% (404) to +11.7% (valid POST). The typed path/query median was +1.6%, with two of five paired repetitions ahead. These are loopback measurements on a shared VM.
+
+* The [per-repetition HTTP/1.1 comparison](results/2026-11-27-linux-epyc-9/results.md) reports 21/30 paired wins for the frozen build in an independent five-repeat run, plus the results of the experiments, a previous-build comparison and a changing-target diagnostic.
+
+* The [seven-participant Linux run](results/2026-11-27-linux-epyc-9/field/results.md) ranks all participants within each of 30 races. Steelwake won 22, Hyper TPC won seven and Actix Web won one. The runner and the default parameters are in [race.py](race.py).

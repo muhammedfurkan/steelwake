@@ -251,6 +251,73 @@ async fn start(config: ServerConfig) -> TestServer {
 }
 
 #[tokio::test]
+async fn cached_captures_and_misses_follow_the_current_target() {
+    #[derive(serde::Deserialize)]
+    struct Options {
+        verbose: Option<bool>,
+    }
+    let mut app = App::new();
+    app.get(
+        "/u/{id}",
+        |Path(id): Path<u64>, Query(q): Query<Options>| async move {
+            format!("{id}:{}", q.verbose.unwrap_or(false))
+        },
+    )
+    .unwrap();
+    let server = TestServer::start(app).await.unwrap();
+    let mut client = Client::connect(&server).await;
+    for (target, expected) in [
+        ("/u/12?verbose=true", "12:true"),
+        ("/u/12?verbose=true", "12:true"),
+        ("/u/12?verbose=true", "12:true"),
+        ("/u/12", "12:false"),
+        ("/u/13?verbose=true", "13:true"),
+        ("/u/%31%34", "14:false"),
+    ] {
+        client
+            .send(format!("GET {target} HTTP/1.1\r\nHost: t\r\n\r\n").as_bytes())
+            .await;
+        let reply = client.answer().await.unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.text(), expected);
+    }
+    for id in ["one", "two", "three"] {
+        client
+            .send(
+                format!("GET /absent HTTP/1.1\r\nHost: t\r\nX-Request-Id: {id}\r\n\r\n").as_bytes(),
+            )
+            .await;
+        let reply = client.answer().await.unwrap();
+        assert_eq!(reply.status, 404);
+        assert_eq!(reply.header("x-request-id"), Some(id));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["request_id"],
+            id
+        );
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn repeated_literal_route_reads_each_body_and_generates_a_new_id() {
+    let server = start(ServerConfig::default()).await;
+    let mut client = Client::connect(&server).await;
+    let mut ids = std::collections::HashSet::new();
+    for body in ["123", "456", "789"] {
+        client.send(format!("POST /echo-json HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\nContent-Type: application/json\r\n\r\n{body}").as_bytes()).await;
+        let reply = client.answer().await.unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.text(), body);
+        assert!(ids.insert(reply.header("x-request-id").unwrap().to_owned()));
+    }
+    client
+        .send(b"GET /echo-json HTTP/1.1\r\nHost: t\r\n\r\n")
+        .await;
+    assert_eq!(client.answer().await.unwrap().status, 405);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn keep_alive_pipelining_and_split_requests_are_answered_in_order() {
     let server = start(ServerConfig::default()).await;
     let mut client = Client::connect(&server).await;

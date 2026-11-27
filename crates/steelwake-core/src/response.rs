@@ -1,6 +1,7 @@
 //! Responses and the [`IntoResponse`] conversion.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::convert::Infallible;
 
 use bytes::Bytes;
@@ -38,12 +39,7 @@ impl Response {
 
     /// A `200 OK` `text/plain; charset=utf-8` response.
     pub fn text(text: impl Into<String>) -> Self {
-        let mut res = Self::new(HttpBody::from(text.into()));
-        res.inner.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        res
+        plain_text(HttpBody::from(text.into()))
     }
 
     /// Serialises `value` eagerly into a `200 OK` `application/json` response.
@@ -54,15 +50,16 @@ impl Response {
     ///
     /// Returns a `500` internal error if `value` cannot be serialised to JSON.
     pub fn json<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
-        let bytes = serde_json::to_vec(value).map_err(|err| {
+        let bytes = serialize_json(value).map_err(|err| {
             AppError::internal(err).with_detail("The response could not be serialised.")
         })?;
-        let mut res = Self::new(HttpBody::from(bytes));
-        res.inner.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        Ok(res)
+        Ok(Self::typed(HttpBody::from(bytes), "application/json"))
+    }
+
+    pub(crate) fn typed(body: HttpBody, mime: &'static str) -> Self {
+        let mut res = Self::new(body);
+        *res.headers_mut() = single_content_type(mime);
+        res
     }
 
     /// Replaces the status.
@@ -120,6 +117,35 @@ impl Response {
     }
 }
 
+/// Large buffers are handed to the response instead of being kept on the worker thread.
+const JSON_SCRATCH_LIMIT: usize = 8 * 1024;
+
+thread_local! {
+    static JSON_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Serialises small JSON responses with one allocation for the finished body.
+/// A re-entrant serializer uses its own buffer.
+pub(crate) fn serialize_json<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Bytes> {
+    JSON_SCRATCH
+        .try_with(|cell| {
+            let Ok(mut scratch) = cell.try_borrow_mut() else {
+                return serde_json::to_vec(value).map(Bytes::from);
+            };
+            // Own the buffer during serialization so a panicking serializer drops it.
+            let mut buffer = std::mem::take(&mut *scratch);
+            buffer.clear();
+            let result = serde_json::to_writer(&mut buffer, value);
+            if buffer.capacity() > JSON_SCRATCH_LIMIT {
+                return result.map(|()| Bytes::from(buffer));
+            }
+            let body = result.map(|()| Bytes::copy_from_slice(&buffer));
+            *scratch = buffer;
+            body
+        })
+        .unwrap_or_else(|_| serde_json::to_vec(value).map(Bytes::from))
+}
+
 /// Converts a value into a [`Response`].
 pub trait IntoResponse {
     /// Performs the conversion.
@@ -158,7 +184,7 @@ impl IntoResponse for StatusCode {
 
 impl IntoResponse for &'static str {
     fn into_response(self) -> Response {
-        Response::text(self)
+        plain_text(HttpBody::from_bytes(Bytes::from_static(self.as_bytes())))
     }
 }
 
@@ -170,8 +196,37 @@ impl IntoResponse for String {
 
 impl IntoResponse for Cow<'static, str> {
     fn into_response(self) -> Response {
-        Response::text(self.into_owned())
+        match self {
+            Cow::Borrowed(text) => text.into_response(),
+            Cow::Owned(text) => text.into_response(),
+        }
     }
+}
+
+thread_local! {
+    static EMPTY_HEADERS: std::cell::Cell<Option<HeaderMap>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn single_content_type(mime: &'static str) -> HeaderMap {
+    let mut headers = EMPTY_HEADERS
+        .try_with(std::cell::Cell::take)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn recycle_headers(mut headers: HeaderMap) {
+    if headers.capacity() <= 16 {
+        headers.clear();
+        let _ = EMPTY_HEADERS.try_with(|slot| slot.set(Some(headers)));
+    }
+}
+
+fn plain_text(body: HttpBody) -> Response {
+    Response::typed(body, "text/plain; charset=utf-8")
 }
 
 impl IntoResponse for Bytes {
@@ -226,5 +281,39 @@ impl<T: Serialize> IntoResponse for Json<T> {
             Ok(res) => res,
             Err(err) => err.into_response(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_json_body_does_not_keep_its_buffer_on_the_thread() {
+        let large = "y".repeat(JSON_SCRATCH_LIMIT * 3);
+        let body = serialize_json(&large).unwrap();
+        assert_eq!(body.as_ref(), serde_json::to_vec(&large).unwrap());
+        JSON_SCRATCH.with_borrow(|buf| assert!(buf.capacity() <= JSON_SCRATCH_LIMIT));
+        assert_eq!(serialize_json(&"next").unwrap(), r#""next""#);
+    }
+
+    #[test]
+    fn nested_json_serialization_keeps_both_responses_intact() {
+        struct Nested;
+
+        impl Serialize for Nested {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                let inner = serialize_json(&["middle"]).map_err(serde::ser::Error::custom)?;
+                let json = std::str::from_utf8(&inner).map_err(serde::ser::Error::custom)?;
+                serializer.serialize_str(json)
+            }
+        }
+
+        let response = serialize_json(&("start", Nested, "end")).unwrap();
+        assert_eq!(response, r#"["start","[\"middle\"]","end"]"#);
     }
 }

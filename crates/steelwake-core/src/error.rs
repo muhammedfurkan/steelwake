@@ -6,7 +6,6 @@
 //! the service boundary, where the request ID is injected.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -310,8 +309,7 @@ impl AppError {
     ///
     /// The document is serialised straight from borrowed fields. Its keys are in alphabetical order, the order the
     /// map-based implementation it replaced produced, so the bytes on the wire did not change (a test compares both).
-    /// It is written into a reused per-thread buffer and copied out once at its exact length, so a rendered error costs
-    /// one allocation for the body.
+    /// It shares the response serializer's scratch buffer.
     pub(crate) fn render_body(&self, request_id: &str, expose_cause: bool) -> Bytes {
         let code = self.inner.code;
         let debug_cause = if expose_cause {
@@ -345,43 +343,100 @@ impl AppError {
             },
         };
 
-        serialise_problem(&problem)
+        if let Cow::Borrowed(detail) = self.inner.detail {
+            if problem.errors.is_none()
+                && problem.debug_cause.is_none()
+                && detail.len() + code.len() + self.inner.title.len() <= 512
+                && request_id
+                    .bytes()
+                    .all(|b| b >= 32 && b != b'"' && b != b'\\')
+            {
+                let key = (code, self.inner.title, problem.status, detail);
+                if let Ok(Some(body)) = SIMPLE_PROBLEM.try_with(|slot| {
+                    let mut cache = slot.try_borrow_mut().ok()?;
+                    if let Some(entry) = cache.template.as_ref().filter(|entry| entry.key == key) {
+                        return Some(entry.body(request_id));
+                    }
+                    // One-off errors use the ordinary serializer. Build a template only on a repeated miss.
+                    if cache.last_miss.replace(key) != Some(key) {
+                        return None;
+                    }
+                    cache.template = ProblemTemplate::new(key, &problem);
+                    cache.template.as_ref().map(|entry| entry.body(request_id))
+                }) {
+                    return body;
+                }
+            }
+        }
+
+        crate::response::serialize_json(&problem)
+            .unwrap_or_else(|_| Bytes::from_static(FALLBACK_BODY))
+    }
+}
+
+type ProblemKey = (&'static str, &'static str, u16, &'static str);
+
+thread_local! {
+    // Only static, size-bounded error metadata is retained. Request IDs are always inserted afresh.
+    static SIMPLE_PROBLEM: std::cell::RefCell<ProblemCache> = const {
+        std::cell::RefCell::new(ProblemCache { template: None, last_miss: None })
+    };
+}
+
+struct ProblemCache {
+    template: Option<ProblemTemplate>,
+    last_miss: Option<ProblemKey>,
+}
+
+struct ProblemTemplate {
+    key: ProblemKey,
+    json: Vec<u8>,
+    instance: usize,
+    id: usize,
+}
+
+impl ProblemTemplate {
+    fn new(key: ProblemKey, problem: &Problem<'_>) -> Option<Self> {
+        let empty = Problem {
+            request_id: "",
+            instance: Prefixed("urn:steelwake:request:", ""),
+            errors: None,
+            debug_cause: None,
+            code: problem.code,
+            detail: problem.detail,
+            title: problem.title,
+            status: problem.status,
+            type_uri: Prefixed(problem.type_uri.0, problem.type_uri.1),
+        };
+        let json = serde_json::to_vec(&empty).ok()?;
+        // Match JSON field boundaries in the canonical serialization. Quotes inside field values are escaped.
+        let marker = br#","instance":"urn:steelwake:request:","request_id":"","status":"#;
+        let start = json
+            .windows(marker.len())
+            .position(|bytes| bytes == marker)?;
+        let instance = start + br#","instance":"urn:steelwake:request:"#.len();
+        let id = instance + br#"","request_id":""#.len();
+        Some(Self {
+            key,
+            json,
+            instance,
+            id,
+        })
+    }
+
+    fn body(&self, request_id: &str) -> Bytes {
+        let mut out = Vec::with_capacity(self.json.len() + 2 * request_id.len());
+        out.extend_from_slice(&self.json[..self.instance]);
+        out.extend_from_slice(request_id.as_bytes());
+        out.extend_from_slice(&self.json[self.instance..self.id]);
+        out.extend_from_slice(request_id.as_bytes());
+        out.extend_from_slice(&self.json[self.id..]);
+        Bytes::from(out)
     }
 }
 
 /// The body sent when the problem document cannot be serialised (plain strings and numbers cannot fail).
 const FALLBACK_BODY: &[u8] = br#"{"title":"Internal server error","status":500}"#;
-
-/// A scratch buffer larger than this is dropped after use rather than kept for the thread's lifetime.
-const SCRATCH_KEEP: usize = 8 * 1024;
-
-thread_local! {
-    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Serialises into the per-thread scratch buffer (a fresh one if it is already in use or the thread is shutting
-/// down) and copies the result out at its exact length. The buffer is never held across an await.
-fn serialise_problem(problem: &Problem<'_>) -> Bytes {
-    fn write(buf: &mut Vec<u8>, problem: &Problem<'_>) -> Bytes {
-        buf.clear();
-        let bytes = match serde_json::to_writer(&mut *buf, problem) {
-            Ok(()) => Bytes::copy_from_slice(buf),
-            Err(_) => Bytes::from_static(FALLBACK_BODY),
-        };
-        if buf.capacity() > SCRATCH_KEEP {
-            *buf = Vec::new();
-        }
-        bytes
-    }
-    SCRATCH
-        .try_with(|cell| match cell.try_borrow_mut() {
-            Ok(mut buf) => Some(write(&mut buf, problem)),
-            Err(_) => None,
-        })
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| write(&mut Vec::new(), problem))
-}
 
 /// The problem document, fields in alphabetical order.
 #[derive(Serialize)]
@@ -477,6 +532,28 @@ mod render_tests {
     }
 
     #[test]
+    fn cached_static_problems_keep_request_ids_and_details_separate() {
+        for error in [
+            AppError::not_found("missing"),
+            AppError::not_found("a different detail"),
+            AppError::unprocessable("invalid"),
+        ] {
+            for id in ["first", "different-length", "quotes \"", "last"] {
+                assert_eq!(
+                    error.render_body(id, false).as_ref(),
+                    reference(&error, id, false)
+                );
+            }
+            SIMPLE_PROBLEM.with_borrow(|entry| {
+                assert_eq!(
+                    entry.template.as_ref().map(|template| template.key.3),
+                    Some(error.detail())
+                );
+            });
+        }
+    }
+
+    #[test]
     fn the_serialised_problem_is_byte_identical_to_the_map_based_one() {
         let long = "x".repeat(3000);
         let errors = vec![
@@ -550,29 +627,6 @@ mod render_tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_body_over_the_scratch_limit_is_exact_and_does_not_stick_to_the_thread() {
-        let huge = AppError::bad_request("y".repeat(SCRATCH_KEEP * 3));
-        let first = huge.render_body("id", false);
-        assert_eq!(first.as_ref(), reference(&huge, "id", false).as_slice());
-        SCRATCH.with_borrow(|buf| assert!(buf.capacity() <= SCRATCH_KEEP));
-        // The next, small body is unaffected by the previous large one.
-        let small = AppError::not_found("n");
-        assert_eq!(
-            small.render_body("id", false).as_ref(),
-            reference(&small, "id", false).as_slice()
-        );
-    }
-
-    #[test]
-    fn a_busy_scratch_buffer_falls_back_to_a_fresh_one() {
-        let error = AppError::not_found("busy");
-        let expected = reference(&error, "id", false);
-        SCRATCH.with_borrow_mut(|_held| {
-            assert_eq!(error.render_body("id", false).as_ref(), expected.as_slice());
-        });
     }
 
     #[test]
