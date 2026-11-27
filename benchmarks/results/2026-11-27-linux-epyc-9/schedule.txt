@@ -1,0 +1,12 @@
+tpc:slab               path_query   rps= 183123  user=2.21us sys=8.74us per req  status=200:549371 err=0
+tpc:fair               path_query   rps= 185298  user=2.25us sys=8.57us per req  status=200:555894 err=0
+tpc:slab               json         rps= 181968  user=1.98us sys=9.04us per req  status=200:545905 err=0
+tpc:fair               json         rps= 178879  user=2.14us sys=9.07us per req  status=200:536639 err=0
+tpc:slab               not_found    rps= 177167  user=1.69us sys=9.63us per req  status=404:531502 err=0
+tpc:fair               not_found    rps= 173816  user=1.89us sys=9.62us per req  status=404:521449 err=0
+tpc:fair               path_query   rps= 177104  user=2.16us sys=9.16us per req  status=200:531312 err=0
+tpc:slab               path_query   rps= 172522  user=2.16us sys=9.47us per req  status=200:517566 err=0
+tpc:fair               json         rps= 186830  user=1.99us sys=8.77us per req  status=200:560491 err=0
+tpc:slab               json         rps= 165583  user=2.15us sys=10.00us per req  status=200:496750 err=0
+tpc:fair               not_found    rps= 183829  user=1.69us sys=9.22us per req  status=404:551488 err=0
+tpc:slab               not_found    rps= 182986  user=1.91us sys=9.05us per req  status=404:548958 err=0

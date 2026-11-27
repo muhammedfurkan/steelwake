@@ -17,7 +17,7 @@ use crate::config::ServerConfig;
 use crate::handler::BoxedHandler;
 use crate::hooks::StageHooks;
 use crate::module::RouteService;
-use crate::percent::decode_param;
+use crate::percent::decode_param_into;
 use crate::scope::Scope;
 
 /// Everything the pipeline needs to run one route, shared by all its methods' requests.
@@ -125,6 +125,49 @@ pub(crate) fn validate_pattern(pattern: &str) -> Result<PatternInfo, AppError> {
         }
     }
     Ok(PatternInfo { wildcard })
+}
+
+type Pairs = Vec<(String, String)>;
+
+thread_local! {
+    static SPARE_PARAMS: std::cell::Cell<Pairs> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Each live request owns its captures. A worker reuses one small list after the request is dropped.
+#[derive(Debug)]
+pub(crate) struct PathParams(pub(crate) Pairs);
+
+impl PathParams {
+    pub(crate) fn buffer(count: usize) -> Pairs {
+        let mut params = if count > 0 && count <= 8 {
+            SPARE_PARAMS
+                .try_with(std::cell::Cell::take)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        params.resize_with(count, Default::default);
+        params
+    }
+}
+
+impl Drop for PathParams {
+    fn drop(&mut self) {
+        let pairs = &mut self.0;
+        if pairs.is_empty()
+            || pairs.capacity() > 8
+            || pairs
+                .iter()
+                .any(|(k, v)| k.capacity() > 128 || v.capacity() > 256)
+        {
+            return;
+        }
+        for (name, value) in pairs.iter_mut() {
+            name.clear();
+            value.clear();
+        }
+        let _ = SPARE_PARAMS.try_with(|slot| slot.set(std::mem::take(pairs)));
+    }
 }
 
 struct PathEntry {
@@ -250,21 +293,20 @@ impl Router {
         };
         let entry = &self.entries[*found.value];
 
-        let mut params = Vec::with_capacity(found.params.len());
-        for (name, raw) in found.params.iter() {
+        let count = found.params.len();
+        let mut params = PathParams::buffer(count);
+        for ((name, raw), (key, value)) in found.params.iter().zip(&mut params) {
             let is_wildcard = entry.wildcard.as_deref() == Some(name);
-            match decode_param(raw, is_wildcard) {
-                Ok(value) => params.push((name.to_owned(), value)),
-                Err(err) => {
-                    return Resolution::BadPath(
-                        AppError::from_code(
-                            &codes::MALFORMED_PATH,
-                            "The request path contains a malformed or forbidden encoding.",
-                        )
-                        .with_source(err),
-                    );
-                }
+            if let Err(err) = decode_param_into(raw, is_wildcard, value) {
+                return Resolution::BadPath(
+                    AppError::from_code(
+                        &codes::MALFORMED_PATH,
+                        "The request path contains a malformed or forbidden encoding.",
+                    )
+                    .with_source(err),
+                );
             }
+            name.clone_into(key);
         }
 
         let find = |wanted: &Method| {

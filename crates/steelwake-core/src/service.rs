@@ -41,6 +41,8 @@ use crate::router::{Resolution, Route, RouteCore, Router};
 
 /// Admission control for in-flight requests: a counter, not a semaphore. `tokio::sync::Semaphore` takes a lock on its
 /// waiter list every time a permit is returned, which on a busy server is one lock shared by every request.
+// Keep traffic on the admission counter off the cache lines holding immutable routing state.
+#[repr(align(64))]
 pub(crate) struct InFlight {
     active: AtomicUsize,
     limit: usize,
@@ -177,10 +179,14 @@ pub(crate) fn render(mut response: Response, request_id: &str, config: &ServerCo
         // cloning it and copying it over. Replacing the response's map also drops whatever it held, as `clear` did.
         let headers = inner.headers_mut();
         *headers = error.take_headers();
-        headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
+        if headers.is_empty() {
+            *headers = crate::response::single_content_type("application/problem+json");
+        } else {
+            headers.insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/problem+json"),
+            );
+        }
         *inner.body_mut() = HttpBody::from_bytes(body);
     }
     response
@@ -191,11 +197,44 @@ pub(crate) enum Lookup<'r> {
     /// A handler matched: its route, the decoded path parameters and the route template.
     Route(&'r Route, Vec<(String, String)>, &'r str),
     /// No route: the response to send (`OPTIONS`, 405, 404, bad path).
-    Unrouted(Response),
+    Unrouted(Unrouted),
+}
+
+pub(crate) enum Unrouted {
+    NotFound,
+    Other(Response),
+}
+
+const NO_ROUTE: &str = "No route matches this path.";
+
+impl Unrouted {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotFound => AppError::not_found(NO_ROUTE).into_response(),
+            Self::Other(response) => response,
+        }
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn render(self, id: &str, config: &ServerConfig) -> Response {
+        match self {
+            Self::NotFound => {
+                static MISSING: std::sync::LazyLock<AppError> =
+                    std::sync::LazyLock::new(|| AppError::not_found(NO_ROUTE));
+                tracing::debug!(request_id = %id, code = MISSING.code(), status = 404u16, "request rejected");
+                Response::typed(
+                    HttpBody::from_bytes(MISSING.render_body(id, config.expose_error_causes)),
+                    "application/problem+json",
+                )
+                .with_status(StatusCode::NOT_FOUND)
+            }
+            Self::Other(response) => render(response, id, config),
+        }
+    }
 }
 
 pub(crate) fn lookup<'r>(resolution: Resolution<'r>) -> Lookup<'r> {
-    Lookup::Unrouted(match resolution {
+    Lookup::Unrouted(Unrouted::Other(match resolution {
         Resolution::Handler {
             route,
             params,
@@ -210,9 +249,9 @@ pub(crate) fn lookup<'r>(resolution: Resolution<'r>) -> Lookup<'r> {
         )
         .with_header(ALLOW, allow.clone())
         .into_response(),
-        Resolution::NotFound => AppError::not_found("No route matches this path.").into_response(),
+        Resolution::NotFound => return Lookup::Unrouted(Unrouted::NotFound),
         Resolution::BadPath(err) => err.into_response(),
-    })
+    }))
 }
 
 /// The last step of every request: the response as the transport sees it (request-ID header, `HEAD` handling,
@@ -601,7 +640,9 @@ impl AppService {
                     (route, params)
                 }
                 Lookup::Unrouted(response) => {
-                    return self.unrouted_cold(response, request_id).await;
+                    return self
+                        .unrouted_cold(response.into_response(), request_id)
+                        .await;
                 }
             };
 

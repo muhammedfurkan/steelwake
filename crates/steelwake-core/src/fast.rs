@@ -50,11 +50,75 @@ impl Drop for Admission {
     }
 }
 
-/// What the connection loop of [`crate::h1`] knows about a request whose header map it has not built.
-pub(crate) struct Lazy {
-    pub(crate) head: LazyHead,
-    /// The valid `X-Request-Id` the client sent, if any.
+/// The connection driver has validated framing and kept the request bytes for lazy header access.
+pub(crate) struct BufferedHead<'a> {
+    pub(crate) method: Method,
+    pub(crate) uri: http::Uri,
+    pub(crate) raw: &'a bytes::Bytes,
+    pub(crate) head_len: usize,
+    pub(crate) content_length: Option<u32>,
+    pub(crate) json: bool,
     pub(crate) request_id: Option<Arc<str>>,
+}
+
+pub(crate) trait FastHead {
+    const BUFFERED: bool;
+    fn method(&self) -> &Method;
+    fn uri(&self) -> &http::Uri;
+    fn allowed_length(&self, limit: usize) -> bool;
+    fn request_id(&mut self) -> Option<Arc<str>>;
+    fn into_parts(self) -> (http::request::Parts, Option<LazyHead>);
+}
+
+impl FastHead for http::request::Parts {
+    const BUFFERED: bool = false;
+    fn method(&self) -> &Method {
+        &self.method
+    }
+    fn uri(&self) -> &http::Uri {
+        &self.uri
+    }
+    fn allowed_length(&self, limit: usize) -> bool {
+        self.headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_none_or(|len| len <= limit as u64)
+    }
+    fn request_id(&mut self) -> Option<Arc<str>> {
+        request_id::from_headers(&self.headers)
+    }
+    fn into_parts(self) -> (Self, Option<LazyHead>) {
+        (self, None)
+    }
+}
+
+impl FastHead for BufferedHead<'_> {
+    const BUFFERED: bool = true;
+    fn method(&self) -> &Method {
+        &self.method
+    }
+    fn uri(&self) -> &http::Uri {
+        &self.uri
+    }
+    fn allowed_length(&self, _limit: usize) -> bool {
+        true
+    } // Checked before the connection driver buffers a body.
+    fn request_id(&mut self) -> Option<Arc<str>> {
+        self.request_id.take()
+    }
+    fn into_parts(self) -> (http::request::Parts, Option<LazyHead>) {
+        let mut request = http::Request::new(());
+        *request.method_mut() = self.method;
+        *request.uri_mut() = self.uri;
+        *request.version_mut() = http::Version::HTTP_11;
+        let head = LazyHead {
+            head: self.raw.slice(..self.head_len),
+            content_length: self.content_length,
+            json: self.json,
+        };
+        (request.into_parts().0, Some(head))
+    }
 }
 
 pin_project! {
@@ -114,6 +178,88 @@ impl RequestBody for HttpBody {
     }
 }
 
+/// Only routing and validated target metadata are retained. Every invocation runs the handler
+/// and checks admission and hooks again. A miss fingerprint controls admission, never lookup.
+#[derive(Default)]
+pub(crate) struct RouteCache<'r> {
+    pub(crate) last: Option<LastRoute<'r>>,
+    previous_miss: Option<u64>,
+}
+
+enum CachedMatch<'r> {
+    Handler(&'r crate::router::Route, &'r str, Vec<(String, String)>),
+    NotFound,
+}
+
+pub(crate) struct LastRoute<'r> {
+    pub(crate) method: Method,
+    pub(crate) request_line: Vec<u8>,
+    pub(crate) target: std::ops::Range<usize>,
+    pub(crate) uri: http::Uri,
+    matched: CachedMatch<'r>,
+}
+
+impl<'r> RouteCache<'r> {
+    fn lookup(
+        router: &'r crate::router::Router,
+        method: &Method,
+        uri: &http::Uri,
+        cache: Option<&mut Self>,
+    ) -> Lookup<'r> {
+        let Some(cache) = cache else {
+            return lookup(router.resolve(method, uri.path()));
+        };
+        if let Some(hit) = &cache.last {
+            if hit.method == *method && hit.uri.path() == uri.path() {
+                return match &hit.matched {
+                    CachedMatch::Handler(route, pattern, captures) => {
+                        let mut params = crate::router::PathParams::buffer(captures.len());
+                        params.clone_from_slice(captures);
+                        Lookup::Route(route, params, pattern)
+                    }
+                    CachedMatch::NotFound => Lookup::Unrouted(crate::service::Unrouted::NotFound),
+                };
+            }
+        }
+        let found = lookup(router.resolve(method, uri.path()));
+        let target = uri
+            .path_and_query()
+            .map_or(uri.path(), http::uri::PathAndQuery::as_str);
+        if method.as_str().len() + target.len() > 512 {
+            return found;
+        }
+        let literal = matches!(&found, Lookup::Route(_, params, pattern) if params.is_empty() && *pattern == target);
+        if !literal {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (method, target).hash(&mut hash);
+            let signature = hash.finish();
+            if cache.previous_miss.replace(signature) != Some(signature) {
+                return found;
+            }
+        }
+        let matched = match &found {
+            Lookup::Route(route, params, pattern) if params.len() <= 8 => {
+                CachedMatch::Handler(route, pattern, params.clone())
+            }
+            Lookup::Unrouted(crate::service::Unrouted::NotFound) => CachedMatch::NotFound,
+            _ => return found,
+        };
+        // Detach the bounded target from the socket read allocation before retaining it.
+        if let Ok(uri) = http::Uri::try_from(target) {
+            let start = method.as_str().len() + 1;
+            cache.last = Some(LastRoute {
+                method: method.clone(),
+                request_line: format!("{} {} HTTP/1.1\r\n", method.as_str(), target).into_bytes(),
+                target: start..start + target.len(),
+                uri,
+                matched,
+            });
+        }
+        found
+    }
+}
+
 impl ConnService {
     fn dispatch(&self, request: http::Request<Incoming>) -> CallFuture {
         let (parts, body) = request.into_parts();
@@ -138,12 +284,12 @@ impl ConnService {
     // The declined request is returned by value: it is the rare outcome, and boxing it would cost an allocation on
     // exactly the path that already takes the general pipeline.
     #[allow(clippy::result_large_err)]
-    pub(crate) fn try_fast<B: RequestBody>(
-        &self,
-        mut parts: http::request::Parts,
+    pub(crate) fn try_fast<'r, H: FastHead, B: RequestBody>(
+        &'r self,
+        mut input: H,
         body: B,
-        lazy: Option<Lazy>,
-    ) -> Result<CallFuture, (http::request::Parts, B)> {
+        cache: Option<&mut RouteCache<'r>>,
+    ) -> Result<CallFuture, (H, B)> {
         let shared = &self.0;
         let inner = &*shared.app.inner;
         let config = &inner.config;
@@ -151,16 +297,11 @@ impl ConnService {
         // The conditions under which the general pipeline would add anything to what the handler does.
         let eligible = shared.app.outer.is_none()
             && !inner.in_flight.is_full()
-            && parts.uri.path().starts_with('/')
-            && parts
-                .headers
-                .get(CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .is_none_or(|len| len <= config.max_body_bytes as u64);
+            && input.uri().path().starts_with('/')
+            && input.allowed_length(config.max_body_bytes);
         if eligible {
-            match lookup(inner.router.resolve(&parts.method, parts.uri.path())) {
-                Lookup::Route(route, params, pattern) => {
+            match RouteCache::lookup(&inner.router, input.method(), input.uri(), cache) {
+                Lookup::Route(route, mut params, pattern) => {
                     let hooks = &route.core.hooks;
                     if route.layered.is_none()
                         && hooks.on_request.is_empty()
@@ -169,37 +310,48 @@ impl ConnService {
                         && inner.in_flight.acquire()
                     {
                         let admission = Admission(Arc::clone(shared));
-                        let defer_id = lazy.is_some();
-                        let client_id = lazy.as_ref().map(|lazy| lazy.request_id.clone());
-                        let (request_id, span, started) = begin(inner, &parts, client_id);
+                        let defer_id = H::BUFFERED;
+                        let client_id = input.request_id();
+                        let (request_id, span, started) = begin(inner, input.method(), client_id);
                         span.record("route", pattern);
-                        let is_head = parts.method == Method::HEAD;
-                        let body = body.into_http_body(config.max_body_bytes);
-                        // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
-                        // The map is built only if the request's extensions are looked at. Hyper adds an entry of
-                        // its own to an upgrade request: that one gets the general treatment.
-                        let core = Arc::clone(&route.core);
-                        let head_id = Arc::clone(&request_id);
-                        let head = if parts.extensions.is_empty() {
-                            RequestHead::with_conn(
-                                parts,
-                                params,
-                                core,
-                                head_id,
-                                Arc::clone(&shared.conn),
-                            )
+                        let is_head = *input.method() == Method::HEAD;
+                        let direct = if defer_id
+                            && hooks.pre_parsing.is_empty()
+                            && hooks.pre_handler.is_empty()
+                        {
+                            route.core.handler.call_from_route(input.uri(), &mut params)
                         } else {
-                            shared.conn.insert_into(&mut parts.extensions);
-                            RequestHead::new(parts, params, core, head_id)
+                            None
                         };
-                        let head = match lazy {
-                            Some(lazy) => head.with_lazy_headers(lazy.head),
-                            None => head,
-                        };
-                        let work = route
-                            .core
-                            .handler
-                            .call(Context::from_parts(head, Some(body)));
+                        let work = direct.unwrap_or_else(|| {
+                            let (mut parts, lazy) = input.into_parts();
+                            let body = body.into_http_body(config.max_body_bytes);
+                            // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
+                            // The map is built only if the request's extensions are looked at. Hyper adds an entry of
+                            // its own to an upgrade request: that one gets the general treatment.
+                            let core = Arc::clone(&route.core);
+                            let head_id = Arc::clone(&request_id);
+                            let head = if parts.extensions.is_empty() {
+                                RequestHead::with_conn(
+                                    parts,
+                                    params,
+                                    core,
+                                    head_id,
+                                    Arc::clone(&shared.conn),
+                                )
+                            } else {
+                                shared.conn.insert_into(&mut parts.extensions);
+                                RequestHead::new(parts, params, core, head_id)
+                            };
+                            let head = match lazy {
+                                Some(lazy) => head.with_lazy_headers(lazy),
+                                None => head,
+                            };
+                            route
+                                .core
+                                .handler
+                                .call(Context::from_parts(head, Some(body)))
+                        });
                         return Ok(CallFuture::Fast {
                             work: Guarded::new(work, config.handler_deadline, config.catch_panics),
                             admission,
@@ -215,16 +367,16 @@ impl ConnService {
                     if inner.root_hooks.on_send.is_empty()
                         && inner.root_hooks.on_response.is_empty() =>
                 {
-                    let defer_id = lazy.is_some();
-                    let client_id = lazy.as_ref().map(|lazy| lazy.request_id.clone());
-                    let (request_id, span, started) = begin(inner, &parts, client_id);
+                    let defer_id = H::BUFFERED;
+                    let client_id = input.request_id();
+                    let (request_id, span, started) = begin(inner, input.method(), client_id);
                     let _entered = span.enter();
-                    let response = render(response, &request_id, config);
+                    let response = response.render(&request_id, config);
                     return Ok(CallFuture::Unrouted {
                         response: Some(complete(
                             response,
                             &request_id,
-                            parts.method == Method::HEAD,
+                            *input.method() == Method::HEAD,
                             None,
                             &span,
                             started,
@@ -237,21 +389,17 @@ impl ConnService {
             }
         }
 
-        Err((parts, body))
+        Err((input, body))
     }
 }
 
 /// The request ID, the span and (when someone is listening for it) the start time of a request.
-///
-/// `client_id` is the client's ID when the caller has already looked at the headers (`Some(None)`: there is none).
 fn begin(
     inner: &crate::service::Inner,
-    parts: &http::request::Parts,
-    client_id: Option<Option<Arc<str>>>,
+    method: &Method,
+    client_id: Option<Arc<str>>,
 ) -> (Arc<str>, tracing::Span, Option<Instant>) {
-    let request_id: Arc<str> = client_id
-        .unwrap_or_else(|| request_id::from_headers(&parts.headers))
-        .unwrap_or_else(|| inner.ids.next());
+    let request_id: Arc<str> = client_id.unwrap_or_else(|| inner.ids.next());
     let started = tracing::enabled!(tracing::Level::DEBUG).then(Instant::now);
     // One span per request, as in the general pipeline (see `AppService::handle`), unless no subscriber wants spans
     // at this level: then it would be built only to be thrown away.
@@ -259,7 +407,7 @@ fn begin(
         tracing::info_span!(
             "http.request",
             request_id = %request_id,
-            method = %parts.method,
+            method = %method,
             route = tracing::field::Empty,
             status = tracing::field::Empty,
         )
@@ -271,7 +419,7 @@ fn begin(
 
 impl CallFuture {
     /// The ID of the request, for a future of the short path (the general pipeline owns its own).
-    pub(crate) fn request_id(&self) -> Option<&Arc<str>> {
+    pub(crate) fn into_request_id(self) -> Option<Arc<str>> {
         match self {
             Self::Fast { request_id, .. } | Self::Unrouted { request_id, .. } => Some(request_id),
             Self::General { .. } => None,

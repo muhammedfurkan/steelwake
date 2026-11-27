@@ -30,8 +30,16 @@ pub enum ViaParts {}
 #[derive(Debug)]
 pub enum ViaRequest {}
 
+/// Synchronous extraction for arguments that depend only on the routed URI and validated captures.
+#[doc(hidden)]
+pub(crate) type RouteExtractor<T> = fn(&http::Uri, &[(String, String)]) -> Result<T>;
+
 /// Extracts a value from the request head without touching the body.
 pub trait FromRequestParts: Sized + Send {
+    /// Optional extractor for a routed request without hooks or middleware.
+    #[doc(hidden)]
+    const FROM_ROUTE: Option<RouteExtractor<Self>> = None;
+
     /// Performs the extraction.
     fn from_request_parts(head: &mut RequestHead) -> impl Future<Output = Result<Self>> + Send;
 
@@ -42,6 +50,10 @@ pub trait FromRequestParts: Sized + Send {
 
 /// Extracts a value from the whole request, possibly consuming the body.
 pub trait FromRequest<M = ViaRequest>: Sized + Send {
+    /// Optional extractor for a routed request without hooks or middleware.
+    #[doc(hidden)]
+    const FROM_ROUTE: Option<RouteExtractor<Self>> = None;
+
     /// True if this extractor takes the whole request (head included). `pre_handler` hooks then
     /// run just before extraction instead of just after it.
     const TAKES_CONTEXT: bool = false;
@@ -55,6 +67,8 @@ pub trait FromRequest<M = ViaRequest>: Sized + Send {
 }
 
 impl<T: FromRequestParts> FromRequest<ViaParts> for T {
+    const FROM_ROUTE: Option<RouteExtractor<Self>> = T::FROM_ROUTE;
+
     async fn from_request(ctx: &mut Context) -> Result<Self> {
         T::from_request_parts(&mut ctx.head).await
     }
@@ -77,15 +91,21 @@ impl FromRequest<ViaRequest> for Context {
 pub struct Path<T>(pub T);
 
 impl<T: DeserializeOwned + Send> FromRequestParts for Path<T> {
+    const FROM_ROUTE: Option<RouteExtractor<Self>> = Some(|_, params| Self::from_params(params));
+
     async fn from_request_parts(head: &mut RequestHead) -> Result<Self> {
-        T::deserialize(ParamsDeserializer {
-            params: head.params(),
-        })
-        .map(Path)
-        .map_err(|err| {
-            AppError::from_code(&codes::INVALID_PATH_PARAM, "A path parameter is invalid.")
-                .with_source(err)
-        })
+        Self::from_params(head.params())
+    }
+}
+
+impl<T: DeserializeOwned> Path<T> {
+    fn from_params(params: &[(String, String)]) -> Result<Self> {
+        T::deserialize(ParamsDeserializer { params })
+            .map(Self)
+            .map_err(|err| {
+                AppError::from_code(&codes::INVALID_PATH_PARAM, "A path parameter is invalid.")
+                    .with_source(err)
+            })
     }
 }
 
@@ -94,6 +114,9 @@ impl<T: DeserializeOwned + Send> FromRequestParts for Path<T> {
 pub struct Query<T>(pub T);
 
 impl<T: DeserializeOwned + Send> FromRequestParts for Query<T> {
+    const FROM_ROUTE: Option<RouteExtractor<Self>> =
+        Some(|uri, _| crate::context::parse_query(uri).map(Self));
+
     async fn from_request_parts(head: &mut RequestHead) -> Result<Self> {
         head.query::<T>().map(Query)
     }

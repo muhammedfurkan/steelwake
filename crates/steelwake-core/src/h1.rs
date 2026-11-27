@@ -25,6 +25,8 @@ use std::cell::RefCell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
+use std::mem::MaybeUninit;
+use std::ops::Range;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,7 +37,7 @@ use bytes::{Bytes, BytesMut};
 use http::header::{
     CONNECTION, CONTENT_LENGTH, DATE, HeaderName, HeaderValue, TRANSFER_ENCODING, UPGRADE,
 };
-use http::{HeaderMap, Method, StatusCode, Uri, Version};
+use http::{HeaderMap, Method, StatusCode, Uri};
 use hyper::body::Incoming;
 use pin_project_lite::pin_project;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -43,8 +45,7 @@ use tokio::time::{Instant, Sleep};
 
 use crate::body::HttpBody;
 use crate::config::ServerConfig;
-use crate::context::LazyHead;
-use crate::fast::{CallFuture, ConnService, Lazy};
+use crate::fast::{BufferedHead, CallFuture, ConnService};
 
 /// Headers one request may carry on this path; more go to Hyper (which allows 100 by default).
 const MAX_HEADERS: usize = 64;
@@ -85,23 +86,29 @@ pub(crate) async fn run<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
+    let mut headers = HeaderCache::default();
     let mut state = State {
+        routes: crate::fast::RouteCache::default(),
         buf: BytesMut::with_capacity(READ_CAPACITY),
         out: Vec::with_capacity(1024),
+        common_head: CommonHead::default(),
         deadline: HeaderDeadline::new(config.header_read_timeout),
     };
     loop {
         if !state.buf.is_empty() {
-            let data = state.buf.split().freeze();
-            match parse_head(&data, config) {
-                Head::Complete(parsed) if data.len() >= parsed.head_len + parsed.body_len => {
+            match headers.parse(&state.buf, config, state.routes.last.as_ref()) {
+                Head::Complete(parsed) => {
+                    let data = state
+                        .buf
+                        .split_to(parsed.head_len + parsed.body_len)
+                        .freeze();
                     match state.serve(io, service, closing, data, parsed).await {
                         Served::Next => continue,
                         Served::Stop(outcome) => return outcome,
                     }
                 }
-                Head::Complete(_) | Head::Incomplete => state.buf.extend_from_slice(&data),
-                Head::Unsupported => return handover(data, None),
+                Head::Incomplete => {}
+                Head::Unsupported => return handover(state.buf.split().freeze(), None),
             }
         }
         match state.fill(io, closing).await {
@@ -137,7 +144,9 @@ enum Fill {
     Failed,
 }
 
-struct State {
+struct State<'r> {
+    routes: crate::fast::RouteCache<'r>,
+    common_head: CommonHead,
     /// Bytes read and not yet part of a parsed request.
     buf: BytesMut,
     /// The response being written.
@@ -145,13 +154,12 @@ struct State {
     deadline: HeaderDeadline,
 }
 
-impl State {
-    /// Runs one parsed request and writes its response. `data` is every byte read so far; the request is its first
-    /// `head_len + body_len` bytes and the rest belongs to the requests after it.
+impl<'r> State<'r> {
+    /// Runs one parsed request and writes its response. Later requests stay in `buf`, in wire order.
     async fn serve<IO>(
         &mut self,
         io: &mut IO,
-        service: &ConnService,
+        service: &'r ConnService,
         closing: &AtomicBool,
         data: Bytes,
         parsed: Parsed,
@@ -160,42 +168,71 @@ impl State {
         IO: AsyncRead + AsyncWrite + Unpin,
     {
         let Parsed {
-            parts,
+            method,
+            target,
             head_len,
             body_len,
-            lazy,
+            content_length,
+            json,
+            request_id,
         } = parsed;
-        let consumed = head_len + body_len;
+        let uri = match self.routes.last.as_ref() {
+            Some(last)
+                if last
+                    .uri
+                    .path_and_query()
+                    .is_some_and(|p| p.as_str().as_bytes() == &data[target.clone()]) =>
+            {
+                Ok(last.uri.clone())
+            }
+            _ => Uri::from_maybe_shared(data.slice(target)),
+        };
+        let Ok(uri) = uri else {
+            return Served::Stop(handover(self.replay(data), None));
+        };
+        let is_head = method == Method::HEAD;
+        let head = BufferedHead {
+            method,
+            uri,
+            raw: &data,
+            head_len,
+            content_length,
+            json,
+            request_id,
+        };
         let body = if body_len == 0 {
             HttpBody::empty()
         } else {
-            HttpBody::from_bytes(data.slice(head_len..consumed))
+            HttpBody::from_bytes(data.slice(head_len..))
         };
         // The request is complete: its time limit is met.
         self.deadline.finish();
-        let is_head = parts.method == Method::HEAD;
-        let Ok(call) = service.try_fast(parts, body, Some(lazy)) else {
-            return Served::Stop(handover(data, None));
+        let Ok(mut call) = service.try_fast(head, body, Some(&mut self.routes)) else {
+            return Served::Stop(handover(self.replay(data), None));
         };
         // The short path leaves the request-ID header to the transport (see `crate::service::complete`).
-        let request_id = call.request_id().cloned().unwrap_or_else(|| Arc::from(""));
-        let Some(response) = self.answer_watching(io, call).await else {
+        let Some(response) = self.answer_watching(io, &mut call).await else {
             // The peer went away while the handler ran: the handler is dropped, as Hyper does.
             return Served::Stop(Outcome::Done);
         };
+        let request_id = call.into_request_id().unwrap_or_else(|| Arc::from(""));
         let close = closing.load(Ordering::Relaxed);
         self.out.clear();
-        let body = match encode(&mut self.out, response, is_head, close, &request_id) {
-            Encoded::Ready(body) => body,
-            Encoded::Hyper(mut response) => {
-                if let Ok(value) = HeaderValue::from_str(&request_id) {
-                    response
-                        .headers_mut()
-                        .insert(crate::request_id::HEADER_NAME, value);
+        let body =
+            match self
+                .common_head
+                .encode(&mut self.out, response, is_head, close, &request_id)
+            {
+                Encoded::Ready(body) => body,
+                Encoded::Hyper(mut response) => {
+                    if let Ok(value) = HeaderValue::from_str(&request_id) {
+                        response
+                            .headers_mut()
+                            .insert(crate::request_id::HEADER_NAME, value);
+                    }
+                    return Served::Stop(handover(self.replay(data), Some(response)));
                 }
-                return Served::Stop(handover(self.unread_after(&data, 0), Some(response)));
-            }
-        };
+            };
         let written = write_response(io, &mut self.out, &body).await;
         // A large response must not keep its buffer for the life of an idle connection.
         if self.out.capacity() > RETAINED_OUT {
@@ -208,24 +245,17 @@ impl State {
             let _ = io.shutdown().await;
             return Served::Stop(Outcome::Done);
         }
-        let unread = self.unread_after(&data, consumed);
-        if !unread.is_empty() {
-            self.buf.extend_from_slice(&unread);
-        }
         Served::Next
     }
 
-    /// Everything read and not yet answered after the first `consumed` bytes of `data`: the rest of `data`, then
-    /// what was read while a handler ran. Empties the buffer.
-    fn unread_after(&mut self, data: &Bytes, consumed: usize) -> Bytes {
-        let rest = data.slice(consumed..);
+    /// Restores the current request before the later bytes for Hyper to replay.
+    fn replay(&mut self, data: Bytes) -> Bytes {
         if self.buf.is_empty() {
-            return rest;
+            return data;
         }
-        let mut joined = BytesMut::with_capacity(rest.len() + self.buf.len());
-        joined.extend_from_slice(&rest);
+        let mut joined = BytesMut::with_capacity(data.len() + self.buf.len());
+        joined.extend_from_slice(&data);
         joined.extend_from_slice(&self.buf);
-        self.buf.clear();
         joined.freeze()
     }
 
@@ -235,12 +265,12 @@ impl State {
     async fn answer_watching<IO>(
         &mut self,
         io: &mut IO,
-        call: CallFuture,
+        call: &mut CallFuture,
     ) -> Option<http::Response<HttpBody>>
     where
         IO: AsyncRead + Unpin,
     {
-        let mut call = pin!(call);
+        let mut call = Pin::new(call);
         let buf = &mut self.buf;
         std::future::poll_fn(|cx| {
             if let Poll::Ready(outcome) = call.as_mut().poll(cx) {
@@ -345,16 +375,15 @@ impl HeaderDeadline {
 
 /// A request head the loop accepts, as `http` types.
 struct Parsed {
-    /// Method, URI and version; the header map is empty, see [`Lazy`].
-    parts: http::request::Parts,
+    method: Method,
+    target: Range<usize>,
     head_len: usize,
     body_len: usize,
-    lazy: Lazy,
+    content_length: Option<u32>,
+    json: bool,
+    request_id: Option<Arc<str>>,
 }
 
-// The large variant is the one almost every request takes, so boxing it would add an allocation per request to
-// shorten the two that only describe why the loop gives up.
-#[allow(clippy::large_enum_variant)]
 enum Head {
     /// The head is not complete yet.
     Incomplete,
@@ -363,11 +392,89 @@ enum Head {
     Complete(Parsed),
 }
 
+/// Common keep-alive clients send the same header fields across different URLs.
+/// Keep one bounded copy per connection. Only plain framing and negotiation headers qualify.
+#[derive(Default)]
+struct HeaderCache {
+    fields: Vec<u8>,
+    length: Option<u32>,
+    json: bool,
+}
+
+impl HeaderCache {
+    fn parse(
+        &mut self,
+        data: &[u8],
+        config: &ServerConfig,
+        last: Option<&crate::fast::LastRoute<'_>>,
+    ) -> Head {
+        if !self.fields.is_empty() {
+            if let Some(last) = last {
+                let head_len = last.request_line.len() + self.fields.len();
+                if head_len <= config.max_header_bytes
+                    && data
+                        .strip_prefix(last.request_line.as_slice())
+                        .is_some_and(|tail| tail.starts_with(&self.fields))
+                {
+                    let body_len = self.length.unwrap_or(0) as usize;
+                    if data.len() - head_len < body_len {
+                        return Head::Incomplete;
+                    }
+                    return Head::Complete(Parsed {
+                        method: last.method.clone(),
+                        target: last.target.clone(),
+                        head_len,
+                        body_len,
+                        content_length: self.length,
+                        json: self.json,
+                        request_id: None,
+                    });
+                }
+            }
+
+            if let Some(end) = data.iter().take(2048).position(|&byte| byte == b'\n') {
+                let line = &data[..=end];
+                if data[line.len()..].starts_with(&self.fields) {
+                    let head_len = line.len() + self.fields.len();
+                    let mut request = httparse::Request::new(&mut []);
+                    // The same parser validates the entire new request line. Partial is expected
+                    // because only the line is supplied; the following fields match byte-for-byte.
+                    if head_len <= config.max_header_bytes
+                        && matches!(request.parse(line), Ok(httparse::Status::Partial))
+                    {
+                        if let (Some(method), Some(path), Some(1)) =
+                            (request.method, request.path, request.version)
+                        {
+                            if path.starts_with('/') && method != "CONNECT" {
+                                return finish_head(
+                                    data,
+                                    head_len,
+                                    method,
+                                    path,
+                                    self.length,
+                                    self.json,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        parse_full_head(data, config, Some(self))
+    }
+}
+
+#[cfg(test)]
+fn parse_head(data: &[u8], config: &ServerConfig) -> Head {
+    parse_full_head(data, config, None)
+}
+
 /// Parses the request head at the start of `data`.
-fn parse_head(data: &Bytes, config: &ServerConfig) -> Head {
-    let mut raw = [httparse::EMPTY_HEADER; MAX_HEADERS];
-    let mut request = httparse::Request::new(&mut raw);
-    let head_len = match request.parse(data) {
+fn parse_full_head(data: &[u8], config: &ServerConfig, cache: Option<&mut HeaderCache>) -> Head {
+    let mut raw = [MaybeUninit::uninit(); MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut []);
+    let head_len = match request.parse_with_uninit_headers(data, &mut raw) {
         Ok(httparse::Status::Complete(len)) if len <= config.max_header_bytes => len,
         Ok(httparse::Status::Partial) if data.len() < config.max_header_bytes => {
             return Head::Incomplete;
@@ -383,12 +490,6 @@ fn parse_head(data: &Bytes, config: &ServerConfig) -> Head {
     if !path.starts_with('/') || method == "CONNECT" {
         return Head::Unsupported;
     }
-    let (Ok(method), Ok(uri)) = (
-        Method::from_bytes(method.as_bytes()),
-        Uri::from_maybe_shared(data.slice_ref(path.as_bytes())),
-    ) else {
-        return Head::Unsupported;
-    };
 
     // The header map is not built here: most handlers never read a header. Only what the loop and the body extractors
     // need is taken from the headers, and the head's bytes are kept to build the map from if it is asked for. Header
@@ -423,34 +524,89 @@ fn parse_head(data: &Bytes, config: &ServerConfig) -> Head {
         .filter(|value| value.iter().all(|&b| b == b'\t' || (32..127).contains(&b)))
         .and_then(|value| std::str::from_utf8(value).ok())
         .is_some_and(crate::context::is_json_media_type);
-    let lazy = Lazy {
-        head: LazyHead {
-            head: data.slice(..head_len),
-            content_length: body_len.and_then(|len| u32::try_from(len).ok()),
-            json,
-        },
-        request_id: client_id.and_then(crate::request_id::from_value),
-    };
-
-    let mut request = http::Request::new(());
-    *request.method_mut() = method;
-    *request.uri_mut() = uri;
-    *request.version_mut() = Version::HTTP_11;
-    let (parts, ()) = request.into_parts();
-    Head::Complete(Parsed {
-        parts,
+    let content_length = body_len.map(|len| len as u32);
+    if let Some(cache) = cache {
+        if head_len <= 1024
+            && request.headers.iter().all(|h| {
+                [
+                    "host",
+                    "content-type",
+                    "content-length",
+                    "connection",
+                    "accept",
+                    "accept-encoding",
+                    "user-agent",
+                ]
+                .iter()
+                .any(|name| h.name.eq_ignore_ascii_case(name))
+            })
+        {
+            // Read the boundary after the parsed target, including when the parser accepted leading empty lines.
+            let after_target = path.as_ptr().addr() - data.as_ptr().addr() + path.len();
+            if let Some(end) = data[after_target..head_len]
+                .iter()
+                .position(|&b| b == b'\n')
+            {
+                cache.fields.clear();
+                cache
+                    .fields
+                    .extend_from_slice(&data[after_target + end + 1..head_len]);
+                cache.length = content_length;
+                cache.json = json;
+            }
+        }
+    }
+    finish_head(
+        data,
         head_len,
-        body_len: body_len.unwrap_or(0),
-        lazy,
+        method,
+        path,
+        content_length,
+        json,
+        client_id.and_then(crate::request_id::from_value),
+    )
+}
+
+fn finish_head(
+    data: &[u8],
+    head_len: usize,
+    method: &str,
+    path: &str,
+    content_length: Option<u32>,
+    json: bool,
+    request_id: Option<Arc<str>>,
+) -> Head {
+    let Ok(method) = Method::from_bytes(method.as_bytes()) else {
+        return Head::Unsupported;
+    };
+    let bytes_to_read = content_length.unwrap_or(0) as usize;
+    if bytes_to_read > data.len() - head_len {
+        // Reject a bad target before waiting for its body, just as on the complete-request path.
+        return if Uri::try_from(path).is_ok() {
+            Head::Incomplete
+        } else {
+            Head::Unsupported
+        };
+    }
+    // httparse borrows the target from data. Keep its position so ownership can move to the request buffer.
+    let target_start = path.as_ptr().addr() - data.as_ptr().addr();
+    Head::Complete(Parsed {
+        method,
+        target: target_start..target_start + path.len(),
+        head_len,
+        body_len: bytes_to_read,
+        content_length,
+        json,
+        request_id,
     })
 }
 
 /// The header map of a request head that [`parse_head`] accepted, built when a handler first asks for it.
 pub(crate) fn build_headers(head: &Bytes) -> HeaderMap {
-    let mut raw = [httparse::EMPTY_HEADER; MAX_HEADERS];
-    let mut request = httparse::Request::new(&mut raw);
+    let mut raw = [MaybeUninit::uninit(); MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut []);
     let mut headers = HeaderMap::new();
-    if request.parse(head).is_ok() {
+    if let Ok(httparse::Status::Complete(_)) = request.parse_with_uninit_headers(head, &mut raw) {
         headers.reserve(request.headers.len());
         for header in request.headers.iter() {
             // Both were accepted when the head was parsed; a header that is not is left out rather than guessed at.
@@ -480,6 +636,83 @@ enum Encoded {
     /// The head is in the buffer; this is the body to write after it.
     Ready(Bytes),
     Hyper(http::Response<HttpBody>),
+}
+
+/// Reuse the fixed wire fields of a buffered response with only a content type.
+/// The body, request ID, date and connection state always belong to the current request.
+#[derive(Default)]
+struct CommonHead {
+    status: Option<StatusCode>,
+    length: usize,
+    mime: Range<usize>,
+    prefix: Vec<u8>,
+}
+
+impl CommonHead {
+    fn encode(
+        &mut self,
+        out: &mut Vec<u8>,
+        response: http::Response<HttpBody>,
+        is_head: bool,
+        close: bool,
+        request_id: &str,
+    ) -> Encoded {
+        let status = response.status();
+        let Some(mime) = response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .filter(|v| {
+                !is_head
+                    && response.headers().len() == 1
+                    && v.len() <= 128
+                    && !status.is_informational()
+                    && status != StatusCode::NO_CONTENT
+                    && status != StatusCode::NOT_MODIFIED
+            })
+        else {
+            return encode(out, response, is_head, close, request_id);
+        };
+        let Some(length) = response.body().buffered_len() else {
+            return encode(out, response, is_head, close, request_id);
+        };
+        if self.status != Some(status)
+            || self.length != length
+            || &self.prefix[self.mime.clone()] != mime.as_bytes()
+        {
+            let Some(reason) = status.canonical_reason() else {
+                return encode(out, response, is_head, close, request_id);
+            };
+            self.prefix.clear();
+            self.prefix.extend_from_slice(b"HTTP/1.1 ");
+            self.prefix.extend_from_slice(status.as_str().as_bytes());
+            self.prefix.push(b' ');
+            self.prefix.extend_from_slice(reason.as_bytes());
+            self.prefix.extend_from_slice(b"\r\ncontent-type: ");
+            let start = self.prefix.len();
+            self.prefix.extend_from_slice(mime.as_bytes());
+            self.mime = start..self.prefix.len();
+            self.prefix.extend_from_slice(b"\r\ncontent-length: ");
+            write_decimal(&mut self.prefix, length as u64);
+            self.prefix.extend_from_slice(b"\r\nx-request-id: ");
+            self.status = Some(status);
+            self.length = length;
+        }
+        let (parts, body) = response.into_parts();
+        let bytes = match body.into_buffered() {
+            Ok(bytes) => bytes,
+            Err(body) => return Encoded::Hyper(http::Response::from_parts(parts, body)),
+        };
+        crate::response::recycle_headers(parts.headers);
+        out.extend_from_slice(&self.prefix);
+        out.extend_from_slice(request_id.as_bytes());
+        out.extend_from_slice(b"\r\n");
+        write_date(out);
+        if close {
+            out.extend_from_slice(b"connection: close\r\n");
+        }
+        out.extend_from_slice(b"\r\n");
+        Encoded::Ready(bytes)
+    }
 }
 
 /// Writes the head of `response` into `out`, if the response is a plain buffered one.
@@ -789,6 +1022,40 @@ mod tests {
     }
 
     #[test]
+    fn repeated_fields_do_not_reuse_the_target_method_or_body() {
+        let config = ServerConfig::default();
+        let mut cache = HeaderCache::default();
+        for (verb, target, body) in [("POST", "/a", "abc"), ("PUT", "/b?q=2", "xyz")] {
+            let wire = format!(
+                "{verb} {target} HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\nContent-Type: application/json\r\n\r\n{body}"
+            );
+            let Head::Complete(parsed) = cache.parse(wire.as_bytes(), &config, None) else {
+                panic!("complete framed request expected");
+            };
+            assert_eq!(parsed.method.as_str(), verb);
+            assert_eq!(&wire[parsed.target], target);
+            assert_eq!(
+                &wire[parsed.head_len..parsed.head_len + parsed.body_len],
+                body
+            );
+            assert!(parsed.json);
+            assert!(!cache.fields.is_empty());
+        }
+        let incomplete = b"PUT /b HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\nContent-Type: application/json\r\n\r\nx";
+        assert!(matches!(
+            cache.parse(incomplete, &config, None),
+            Head::Incomplete
+        ));
+        let changed = b"GET /fresh HTTP/1.1\r\nHost: t\r\nX-Request-Id: unique\r\n\r\n";
+        let Head::Complete(parsed) = cache.parse(changed, &config, None) else {
+            panic!("valid head")
+        };
+        assert_eq!(parsed.request_id.as_deref(), Some("unique"));
+        assert_eq!(parsed.body_len, 0);
+        assert!(!parsed.json);
+    }
+
+    #[test]
     fn content_length_accepts_plain_digits_only() {
         assert_eq!(content_length(b"0"), Some(0));
         assert_eq!(content_length(b"0042"), Some(42));
@@ -837,22 +1104,17 @@ mod tests {
 
     #[test]
     fn a_simple_request_is_taken_with_its_headers_and_body_length() {
-        let parsed = complete(
-            "POST /items?x=1 HTTP/1.1\r\nHost: t\r\nX-Multi: a\r\nX-Multi: b\r\nContent-Length: 7\r\nConnection: Keep-Alive\r\n\r\n",
-        );
-        assert_eq!(parsed.parts.method, Method::POST);
-        assert_eq!(parsed.parts.uri.path(), "/items");
-        assert_eq!(parsed.parts.uri.query(), Some("x=1"));
-        assert_eq!(parsed.parts.version, Version::HTTP_11);
+        let request = "POST /items?x=1 HTTP/1.1\r\nHost: t\r\nX-Multi: a\r\nX-Multi: b\r\nContent-Length: 7\r\nConnection: Keep-Alive\r\n\r\npayload";
+        let parsed = complete(request);
+        assert_eq!(parsed.method, Method::POST);
+        assert_eq!(&request[parsed.target], "/items?x=1");
         assert_eq!(parsed.body_len, 7);
-        // The map is not built by the parser; it is built from the kept head.
-        assert!(parsed.parts.headers.is_empty());
-        let headers = build_headers(&parsed.lazy.head.head);
+        assert_eq!(parsed.content_length, Some(7));
+        let head = Bytes::from_static(&request.as_bytes()[..parsed.head_len]);
+        let headers = build_headers(&head);
         assert_eq!(headers.get_all("x-multi").iter().count(), 2);
         assert_eq!(headers.get("host").unwrap(), "t");
         assert_eq!(headers.len(), 5);
-        assert_eq!(parsed.lazy.head.content_length, Some(7));
-        assert!(parsed.parts.extensions.is_empty());
         let without = complete("GET / HTTP/1.1\r\n\r\n");
         assert_eq!((without.head_len, without.body_len), (18, 0));
     }
@@ -900,6 +1162,7 @@ mod tests {
             "G",
             "GET / HTTP/1.1\r\nHost: t\r\n",
             "GET / HTTP/1.1\r\nHost: t\r\n\r",
+            "POST / HTTP/1.1\r\nContent-Length: 7\r\n\r\nabc",
         ] {
             assert!(matches!(parse(request), Head::Incomplete), "{request:?}");
         }
@@ -907,6 +1170,32 @@ mod tests {
 
     fn response(status: u16, body: HttpBody) -> http::Response<HttpBody> {
         http::Response::builder().status(status).body(body).unwrap()
+    }
+
+    #[test]
+    fn cached_response_fields_follow_the_current_body_and_headers() {
+        let mut cache = CommonHead::default();
+        for (status, mime, body, id) in [
+            (200, "text/plain", "one", "first"),
+            (200, "text/plain", "two", "second"),
+            (201, "application/json", "12345", "third"),
+            (200, "application/json", "0", "fourth"),
+        ] {
+            let mut reply = response(status, HttpBody::from(body));
+            reply
+                .headers_mut()
+                .insert(http::header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            let mut out = Vec::new();
+            let Encoded::Ready(actual) = cache.encode(&mut out, reply, false, false, id) else {
+                panic!("expected buffered response");
+            };
+            assert_eq!(actual, body);
+            let text = head_text(&out);
+            assert!(text.starts_with(&format!("HTTP/1.1 {status} ")));
+            assert!(text.contains(&format!("content-type: {mime}\r\n")));
+            assert!(text.contains(&format!("content-length: {}\r\n", body.len())));
+            assert!(text.contains(&format!("x-request-id: {id}\r\n")));
+        }
     }
 
     fn head_text(out: &[u8]) -> String {
@@ -973,11 +1262,11 @@ mod tests {
         let request = "GET /a?b=1 HTTP/1.1\r\nHost: t\r\nX-Custom-Thing: 1\r\nAccept: */*\r\nContent-Type: Application/Vnd.Api+JSON; charset=utf-8\r\nX-Request-Id: client-7\r\nX-Empty:\r\n\r\n";
         let parsed = complete(request);
         assert!(
-            parsed.lazy.head.json,
+            parsed.json,
             "an `application/*+json` type, whatever its case, is JSON"
         );
-        assert_eq!(parsed.lazy.request_id.as_deref(), Some("client-7"));
-        let headers = build_headers(&parsed.lazy.head.head);
+        assert_eq!(parsed.request_id.as_deref(), Some("client-7"));
+        let headers = build_headers(&Bytes::from_static(&request.as_bytes()[..parsed.head_len]));
         let seen: Vec<_> = headers
             .iter()
             .map(|(n, v)| (n.as_str().to_owned(), v.to_str().unwrap().to_owned()))
@@ -989,12 +1278,12 @@ mod tests {
         let plain = complete(
             "GET / HTTP/1.1\r\nContent-Type: text/plain\r\nX-Request-Id: not valid!\r\n\r\n",
         );
-        assert!(!plain.lazy.head.json && plain.lazy.request_id.is_none());
+        assert!(!plain.json && plain.request_id.is_none());
         // The first of two `Content-Type` headers decides, as `HeaderMap::get` does.
         let two = complete(
             "GET / HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Type: application/json\r\n\r\n",
         );
-        assert!(!two.lazy.head.json);
+        assert!(!two.json);
     }
 
     #[test]

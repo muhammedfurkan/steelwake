@@ -1,0 +1,9 @@
+tpc:before             path_query   rps= 157444  user=3.03us sys=9.67us per req  status=200:787223 err=0
+tpc:after              path_query   rps= 167303  user=2.52us sys=9.43us per req  status=200:836516 err=0
+hyper                  path_query   rps= 166394  user=2.50us sys=9.52us per req  status=200:831974 err=0
+tpc:after              path_query   rps= 170626  user=2.54us sys=9.21us per req  status=200:853134 err=0
+hyper                  path_query   rps= 170967  user=2.57us sys=9.13us per req  status=200:854837 err=0
+tpc:before             path_query   rps= 157712  user=3.14us sys=9.48us per req  status=200:788563 err=0
+hyper                  path_query   rps= 159954  user=2.43us sys=10.07us per req  status=200:799774 err=0
+tpc:before             path_query   rps= 159669  user=2.64us sys=9.95us per req  status=200:798346 err=0
+tpc:after              path_query   rps= 176453  user=2.52us sys=8.85us per req  status=200:882266 err=0

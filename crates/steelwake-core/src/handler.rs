@@ -27,11 +27,33 @@ pub trait Handler<T>: Clone + Send + Sync + 'static {
     /// Extracts the arguments, runs the function and converts its output.
     fn call(self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response>;
 
+    /// Invokes a handler that requires no request data. Used for buffered requests without hooks.
+    #[doc(hidden)]
+    fn call_without_request(&self) -> Option<BoxFuture<'static, Response>> {
+        None
+    }
+
+    /// Called only for buffered requests without hooks. A declining handler leaves the captures untouched.
+    #[doc(hidden)]
+    fn call_from_route(
+        &self,
+        _uri: &http::Uri,
+        _params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>> {
+        self.call_without_request()
+    }
+
     /// Providers required by the extractors.
     fn requirements(out: &mut Vec<Requirement>);
 }
 
 trait ErasedHandler: Send + Sync {
+    #[cfg(feature = "server")]
+    fn call_from_route(
+        &self,
+        uri: &http::Uri,
+        params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>>;
     fn call(&self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response>;
     fn requirements(&self, out: &mut Vec<Requirement>);
 }
@@ -48,6 +70,15 @@ where
 {
     fn call(&self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response> {
         self.handler.clone().call(ctx, hooks)
+    }
+
+    #[cfg(feature = "server")]
+    fn call_from_route(
+        &self,
+        uri: &http::Uri,
+        params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>> {
+        self.handler.call_from_route(uri, params)
     }
 
     fn requirements(&self, out: &mut Vec<Requirement>) {
@@ -73,6 +104,15 @@ impl BoxedHandler {
 
     pub(crate) fn call(&self, ctx: Context) -> BoxFuture<'static, Response> {
         self.0.call(ctx, Stages(()))
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn call_from_route(
+        &self,
+        uri: &http::Uri,
+        params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>> {
+        self.0.call_from_route(uri, params)
     }
 
     pub(crate) fn requirements(&self) -> Vec<Requirement> {
@@ -109,6 +149,11 @@ where
             }
             self().await.into_response()
         })
+    }
+
+    fn call_without_request(&self) -> Option<BoxFuture<'static, Response>> {
+        let handler = self.clone();
+        Some(Box::pin(async move { handler().await.into_response() }))
     }
 
     fn requirements(_out: &mut Vec<Requirement>) {}
@@ -194,6 +239,24 @@ macro_rules! impl_handler {
                     }
                     self($($ty,)* last).await.into_response()
                 })
+            }
+
+            fn call_from_route(&self, uri: &http::Uri, params: &mut Vec<(String, String)>) -> Option<BoxFuture<'static, Response>> {
+                $(let $ty = <$ty as FromRequestParts>::FROM_ROUTE?;)*
+                let extract_last = <Last as FromRequest<M>>::FROM_ROUTE?;
+                let params = crate::router::PathParams(std::mem::take(params));
+                let uri = uri.clone();
+                let handler = self.clone();
+                Some(Box::pin(async move {
+                    $(let $ty = match $ty(&uri, &params.0) {
+                        Ok(value) => value,
+                        Err(error) => return error.into_response(),
+                    };)*
+                    match extract_last(&uri, &params.0) {
+                        Ok(last) => handler($($ty,)* last).await.into_response(),
+                        Err(error) => error.into_response(),
+                    }
+                }))
             }
 
             fn requirements(out: &mut Vec<Requirement>) {

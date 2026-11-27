@@ -14,7 +14,7 @@ use crate::body::HttpBody;
 use crate::codes;
 use crate::config::ServerConfig;
 use crate::error::{AppError, Result};
-use crate::router::RouteCore;
+use crate::router::{PathParams, RouteCore};
 #[cfg(feature = "server")]
 pub(crate) use crate::signals::ConnInfo;
 
@@ -24,29 +24,39 @@ pub(crate) use crate::signals::ConnInfo;
 /// Parts-only extractors receive `&mut RequestHead`, so they cannot touch the body.
 #[derive(Debug)]
 pub struct RequestHead {
-    pub(crate) parts: Parts,
-    pub(crate) params: Vec<(String, String)>,
+    method: Method,
+    uri: Uri,
+    version: Version,
+    headers: RequestHeaders,
+    extensions: Extensions,
+    params: PathParams,
     /// The route this request matched: its scope, hooks and the server configuration, behind one reference count.
     pub(crate) core: Arc<RouteCore>,
     pub(crate) request_id: Arc<str>,
     /// The connection this request arrived on, when its [`PeerAddr`] and [`crate::Shutdown`] have not been put into
-    /// `parts.extensions` yet. Invariant: `conn.is_some()` implies `parts.extensions` is empty and untouched. They are
+    /// `extensions` yet. Invariant: `conn.is_some()` implies `extensions` is empty and untouched. They are
     /// materialised on the first access (see [`RequestHead::extensions`]), so a request that never looks at its
     /// extensions never pays for the map.
     pub(crate) conn: Option<Arc<ConnInfo>>,
     /// The map [`RequestHead::extensions`] built from `conn` for a shared reference.
     merged: OnceLock<Extensions>,
-    /// The raw request head, when `parts.headers` has not been built from it (it is then empty). The network server's
-    /// connection loop leaves the header map unbuilt: most handlers never read a header, and the map costs
-    /// allocations and a hash insert per header. It is built from these bytes on the first access of
-    /// [`RequestHead::headers`].
-    pub(crate) lazy: Option<LazyHead>,
-    /// The map [`RequestHead::headers`] built from `lazy`.
-    built_headers: OnceLock<Box<HeaderMap>>,
+}
+
+/// Ready headers and lazy HTTP/1.1 headers are mutually exclusive. The lazy case keeps
+/// the bytes for extractors that eventually ask for the full map.
+#[derive(Debug)]
+enum RequestHeaders {
+    Ready(HeaderMap),
+    #[cfg(feature = "server")]
+    Lazy {
+        raw: LazyHead,
+        built: OnceLock<Box<HeaderMap>>,
+    },
 }
 
 /// The raw head of a request whose header map has not been built, and what the body extractors need to know about its
 /// headers without building it.
+#[cfg(feature = "server")]
 #[derive(Debug)]
 pub(crate) struct LazyHead {
     /// The request head as received, request line and headers.
@@ -69,6 +79,12 @@ impl ConnInfo {
     }
 }
 
+pub(crate) fn parse_query<T: DeserializeOwned>(uri: &Uri) -> Result<T> {
+    serde_urlencoded::from_str(uri.query().unwrap_or("")).map_err(|err| {
+        AppError::from_code(&codes::INVALID_QUERY, "The query string is invalid.").with_source(err)
+    })
+}
+
 impl RequestHead {
     /// A head with no connection information; the extensions are whatever `parts` carries.
     pub(crate) fn new(
@@ -78,38 +94,47 @@ impl RequestHead {
         request_id: Arc<str>,
     ) -> Self {
         Self {
-            parts,
-            params,
+            method: parts.method,
+            uri: parts.uri,
+            version: parts.version,
+            headers: RequestHeaders::Ready(parts.headers),
+            extensions: parts.extensions,
+            params: PathParams(params),
             core,
             request_id,
             conn: None,
             merged: OnceLock::new(),
-            lazy: None,
-            built_headers: OnceLock::new(),
         }
     }
 
     /// This head's headers are the ones in `head` (the raw request head), and are built when first looked at.
     #[cfg(feature = "server")]
     pub(crate) fn with_lazy_headers(mut self, lazy: LazyHead) -> Self {
-        debug_assert!(self.parts.headers.is_empty());
-        self.lazy = Some(lazy);
+        debug_assert!(
+            matches!(&self.headers, RequestHeaders::Ready(headers) if headers.is_empty())
+        );
+        self.headers = RequestHeaders::Lazy {
+            raw: lazy,
+            built: OnceLock::new(),
+        };
         self
     }
 
     /// The declared `Content-Length`, without building the header map when it is not built.
     fn declared_length(&self) -> Option<u64> {
-        match &self.lazy {
-            Some(lazy) => lazy.content_length.map(u64::from),
-            None => declared_length(&self.parts.headers),
+        match &self.headers {
+            RequestHeaders::Ready(headers) => declared_length(headers),
+            #[cfg(feature = "server")]
+            RequestHeaders::Lazy { raw, .. } => raw.content_length.map(u64::from),
         }
     }
 
     /// Whether the content type is a JSON type, without building the header map when it is not built.
     fn has_json_content_type(&self) -> bool {
-        match &self.lazy {
-            Some(lazy) => lazy.json,
-            None => is_json_content_type(&self.parts.headers),
+        match &self.headers {
+            RequestHeaders::Ready(headers) => is_json_content_type(headers),
+            #[cfg(feature = "server")]
+            RequestHeaders::Lazy { raw, .. } => raw.json,
         }
     }
 
@@ -132,33 +157,33 @@ impl RequestHead {
 
     /// The HTTP method.
     pub fn method(&self) -> &Method {
-        &self.parts.method
+        &self.method
     }
 
     /// The raw request URI.
     pub fn uri(&self) -> &Uri {
-        &self.parts.uri
+        &self.uri
     }
 
     /// The raw (still percent-encoded) path.
     pub fn path(&self) -> &str {
-        self.parts.uri.path()
+        self.uri.path()
     }
 
     /// The HTTP version.
     pub fn version(&self) -> Version {
-        self.parts.version
+        self.version
     }
 
     /// The request headers.
     pub fn headers(&self) -> &HeaderMap {
-        #[cfg(feature = "server")]
-        if let Some(lazy) = &self.lazy {
-            return self
-                .built_headers
-                .get_or_init(|| Box::new(crate::h1::build_headers(&lazy.head)));
+        match &self.headers {
+            RequestHeaders::Ready(headers) => headers,
+            #[cfg(feature = "server")]
+            RequestHeaders::Lazy { raw, built } => {
+                built.get_or_init(|| Box::new(crate::h1::build_headers(&raw.head)))
+            }
         }
-        &self.parts.headers
     }
 
     /// Typed per-request extensions. On the network server they hold the connection's [`PeerAddr`] and
@@ -166,7 +191,7 @@ impl RequestHead {
     pub fn extensions(&self) -> &Extensions {
         match &self.conn {
             Some(conn) => self.merged.get_or_init(|| conn.to_extensions()),
-            None => &self.parts.extensions,
+            None => &self.extensions,
         }
     }
 
@@ -174,9 +199,9 @@ impl RequestHead {
     pub fn extensions_mut(&mut self) -> &mut Extensions {
         if let Some(conn) = self.conn.take() {
             // Keep the map a shared read already built, so that what was seen stays what is there.
-            self.parts.extensions = self.merged.take().unwrap_or_else(|| conn.to_extensions());
+            self.extensions = self.merged.take().unwrap_or_else(|| conn.to_extensions());
         }
-        &mut self.parts.extensions
+        &mut self.extensions
     }
 
     /// The validated or generated request ID.
@@ -186,7 +211,7 @@ impl RequestHead {
 
     /// Decoded path parameters in route order.
     pub fn params(&self) -> &[(String, String)] {
-        &self.params
+        &self.params.0
     }
 
     /// Parses the path parameter `name` with [`FromStr`].
@@ -203,7 +228,7 @@ impl RequestHead {
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let Some((_, raw)) = self.params.iter().find(|(key, _)| key == name) else {
+        let Some((_, raw)) = self.params.0.iter().find(|(key, _)| key == name) else {
             return Err(AppError::internal(format!(
                 "route declares no path parameter `{name}`"
             )));
@@ -223,10 +248,7 @@ impl RequestHead {
     ///
     /// Returns `400` (`INVALID_QUERY`) when the query string cannot be deserialised into `T`.
     pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_urlencoded::from_str(self.parts.uri.query().unwrap_or("")).map_err(|err| {
-            AppError::from_code(&codes::INVALID_QUERY, "The query string is invalid.")
-                .with_source(err)
-        })
+        parse_query(&self.uri)
     }
 
     /// Returns the registered singleton `T`.

@@ -1,0 +1,23 @@
+--- a/benchmarks/apps/steelwake-app/src/main.rs
++++ b/benchmarks/apps/steelwake-app/src/main.rs
+@@ -9,6 +9,11 @@
+ struct Verbose {
+     verbose: Option<bool>,
+ }
++#[derive(Serialize)]
++struct Greeting {
++    message: &'static str,
++}
++
+ #[derive(Serialize)]
+ struct UserView {
+     id: u64,
+@@ -40,7 +45,7 @@
+     runtime.block_on(async move {
+         let mut app = App::new();
+         app.get("/", || async { "Hello, World!" })?;
+-        app.get("/json", || async { Json(serde_json::json!({"message": "Hello, World!"})) })?;
++        app.get("/json", || async { Json(Greeting { message: "Hello, World!" }) })?;
+         app.get("/users/{id}", |Path(id): Path<u64>, Query(q): Query<Verbose>| async move {
+             Json(UserView { id, verbose: q.verbose.unwrap_or(false) })
+         })?;
