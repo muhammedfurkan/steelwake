@@ -45,7 +45,7 @@ use tokio::time::{Instant, Sleep};
 
 use crate::body::HttpBody;
 use crate::config::ServerConfig;
-use crate::fast::{BufferedHead, CallFuture, ConnService, Reply};
+use crate::fast::{BufferedHead, BufferedPayload, CallFuture, ConnService, Reply};
 
 /// Headers one request may carry on this path; more go to Hyper (which allows 100 by default).
 const MAX_HEADERS: usize = 64;
@@ -103,7 +103,14 @@ where
                         .split_to(parsed.head_len + parsed.body_len)
                         .freeze();
                     match state.serve(io, service, closing, data, parsed).await {
-                        Served::Next => continue,
+                        Served::Next => {
+                            // Give other ready connections a turn before looking for a new
+                            // request on the socket we just answered.
+                            if state.buf.is_empty() {
+                                tokio::task::yield_now().await;
+                            }
+                            continue;
+                        }
                         Served::Stop(outcome) => return outcome,
                     }
                 }
@@ -171,17 +178,19 @@ impl<'r> State<'r> {
             method,
             target,
             head_len,
-            body_len,
+            matched_line,
+            body_len: _,
             content_length,
             json,
             request_id,
         } = parsed;
         let uri = match self.routes.last.as_ref() {
             Some(last)
-                if last
-                    .uri
-                    .path_and_query()
-                    .is_some_and(|p| p.as_str().as_bytes() == &data[target.clone()]) =>
+                if matched_line
+                    || last
+                        .uri
+                        .path_and_query()
+                        .is_some_and(|p| p.as_str().as_bytes() == &data[target.clone()]) =>
             {
                 Ok(last.uri.clone())
             }
@@ -195,16 +204,13 @@ impl<'r> State<'r> {
             method,
             uri,
             raw: &data,
+            matched_line,
             head_len,
             content_length,
             json,
             request_id,
         };
-        let body = if body_len == 0 {
-            HttpBody::empty()
-        } else {
-            HttpBody::from_bytes(data.slice(head_len..))
-        };
+        let body = BufferedPayload(&data, head_len);
         // The request is complete: its time limit is met.
         self.deadline.finish();
         let Ok(mut call) = service.try_fast(head, body, Some(&mut self.routes)) else {
@@ -370,6 +376,8 @@ impl HeaderDeadline {
 
 /// A request head the loop accepts, as `http` types.
 struct Parsed {
+    /// The parser matched the current route cache entry's entire request line byte for byte.
+    matched_line: bool,
     method: Method,
     target: Range<usize>,
     head_len: usize,
@@ -416,6 +424,7 @@ impl HeaderCache {
                         return Head::Incomplete;
                     }
                     return Head::Complete(Parsed {
+                        matched_line: true,
                         method: last.method.clone(),
                         target: last.target.clone(),
                         head_len,
@@ -586,6 +595,7 @@ fn finish_head(
     // httparse borrows the target from data. Keep its position so ownership can move to the request buffer.
     let target_start = path.as_ptr().addr() - data.as_ptr().addr();
     Head::Complete(Parsed {
+        matched_line: false,
         method,
         target: target_start..target_start + path.len(),
         head_len,
@@ -653,6 +663,18 @@ impl CommonHead {
         request_id: &str,
     ) -> Encoded {
         match response {
+            Reply::Missing(template, id) => {
+                self.write(
+                    out,
+                    StatusCode::NOT_FOUND,
+                    crate::response::ContentType::Problem.as_str().as_bytes(),
+                    template.body_len(&id),
+                    close,
+                    request_id,
+                );
+                template.append(out, &id);
+                Encoded::Ready(crate::body::WireBody::Bytes(Bytes::new()))
+            }
             Reply::Buffered(response) => match response.into_standard() {
                 Ok((status, kind, bytes)) => {
                     self.write(

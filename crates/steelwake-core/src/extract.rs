@@ -30,6 +30,8 @@ pub enum ViaParts {}
 #[derive(Debug)]
 pub enum ViaRequest {}
 
+type JsonExtractor<T> = fn(&[u8]) -> Result<T>;
+
 /// Synchronous extraction for arguments that depend only on the routed URI and validated captures.
 #[doc(hidden)]
 pub(crate) type RouteExtractor<T> = fn(&http::Uri, &[(String, String)]) -> Result<T>;
@@ -53,6 +55,10 @@ pub trait FromRequest<M = ViaRequest>: Sized + Send {
     /// Optional extractor for a routed request without hooks or middleware.
     #[doc(hidden)]
     const FROM_ROUTE: Option<RouteExtractor<Self>> = None;
+
+    /// Extracts from a complete JSON body after media type and size checks.
+    #[doc(hidden)]
+    const FROM_JSON: Option<JsonExtractor<Self>> = None;
 
     /// True if this extractor takes the whole request (head included). `pre_handler` hooks then
     /// run just before extraction instead of just after it.
@@ -159,6 +165,9 @@ impl<T: std::any::Any + Send + Sync> FromRequestParts for Service<T> {
 pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned + Send> FromRequest<ViaRequest> for Body<T> {
+    const FROM_JSON: Option<JsonExtractor<Self>> =
+        Some(|bytes| crate::context::parse_json(bytes).map(Body));
+
     async fn from_request(ctx: &mut Context) -> Result<Self> {
         ctx.json::<T>().await.map(Body)
     }
@@ -177,7 +186,15 @@ impl<T: DeserializeOwned + crate::schema::Validate + Send> FromRequest<ViaReques
     for ValidatedBody<T>
 {
     async fn from_request(ctx: &mut Context) -> Result<Self> {
-        let value = ctx.json::<T>().await?;
+        Self::validate(ctx.json::<T>().await?)
+    }
+
+    const FROM_JSON: Option<JsonExtractor<Self>> =
+        Some(|bytes| Self::validate(crate::context::parse_json(bytes)?));
+}
+
+impl<T: crate::schema::Validate> ValidatedBody<T> {
+    fn validate(value: T) -> Result<Self> {
         match value.validate() {
             Ok(()) => Ok(Self(value)),
             Err(issues) => {

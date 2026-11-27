@@ -58,6 +58,7 @@ pub(crate) struct BufferedHead<'a> {
     pub(crate) head_len: usize,
     pub(crate) content_length: Option<u32>,
     pub(crate) json: bool,
+    pub(crate) matched_line: bool,
     pub(crate) request_id: Option<Arc<str>>,
 }
 
@@ -67,6 +68,30 @@ pub(crate) trait FastHead {
     fn uri(&self) -> &http::Uri;
     fn allowed_length(&self, limit: usize) -> bool;
     fn request_id(&mut self) -> Option<Arc<str>>;
+    fn matched_line(&self) -> bool {
+        false
+    }
+    fn json_body(&self, _limit: usize) -> Option<(&bytes::Bytes, usize)> {
+        None
+    }
+    fn direct_handler(
+        &self,
+        core: &crate::router::RouteCore,
+        params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>> {
+        if !Self::BUFFERED
+            || !core.hooks.pre_parsing.is_empty()
+            || !core.hooks.pre_handler.is_empty()
+        {
+            return None;
+        }
+        core.handler
+            .call_from_route(self.uri(), params)
+            .or_else(|| {
+                let (bytes, offset) = self.json_body(core.config.json_limit())?;
+                core.handler.call_from_json(bytes, offset)
+            })
+    }
     fn into_parts(self) -> (http::request::Parts, Option<LazyHead>);
 }
 
@@ -106,6 +131,12 @@ impl FastHead for BufferedHead<'_> {
     } // Checked before the connection driver buffers a body.
     fn request_id(&mut self) -> Option<Arc<str>> {
         self.request_id.take()
+    }
+    fn matched_line(&self) -> bool {
+        self.matched_line
+    }
+    fn json_body(&self, limit: usize) -> Option<(&bytes::Bytes, usize)> {
+        (self.json && self.raw.len() - self.head_len <= limit).then_some((self.raw, self.head_len))
     }
     fn into_parts(self) -> (http::request::Parts, Option<LazyHead>) {
         let mut request = http::Request::new(());
@@ -171,10 +202,17 @@ impl RequestBody for Incoming {
     }
 }
 
-impl RequestBody for HttpBody {
-    /// Already in memory, and already known to be within the limit.
+/// The socket bytes stay alive through dispatch. Only a handler that takes the
+/// full request needs an owned body handle.
+pub(crate) struct BufferedPayload<'a>(pub(crate) &'a bytes::Bytes, pub(crate) usize);
+
+impl RequestBody for BufferedPayload<'_> {
     fn into_http_body(self, _limit: usize) -> HttpBody {
-        self
+        if self.0.len() == self.1 {
+            HttpBody::empty()
+        } else {
+            HttpBody::from_bytes(self.0.slice(self.1..))
+        }
     }
 }
 
@@ -205,12 +243,13 @@ impl<'r> RouteCache<'r> {
         method: &Method,
         uri: &http::Uri,
         cache: Option<&mut Self>,
+        matched_line: bool,
     ) -> Lookup<'r> {
         let Some(cache) = cache else {
             return lookup(router.resolve(method, uri.path()));
         };
         if let Some(hit) = &cache.last {
-            if hit.method == *method && hit.uri.path() == uri.path() {
+            if matched_line || (hit.method == *method && hit.uri.path() == uri.path()) {
                 return match &hit.matched {
                     CachedMatch::Handler(route, pattern, captures) => {
                         let mut params = crate::router::PathParams::buffer(captures.len());
@@ -300,7 +339,13 @@ impl ConnService {
             && input.uri().path().starts_with('/')
             && input.allowed_length(config.max_body_bytes);
         if eligible {
-            match RouteCache::lookup(&inner.router, input.method(), input.uri(), cache) {
+            match RouteCache::lookup(
+                &inner.router,
+                input.method(),
+                input.uri(),
+                cache,
+                input.matched_line(),
+            ) {
                 Lookup::Route(route, mut params, pattern) => {
                     let hooks = &route.core.hooks;
                     if route.layered.is_none()
@@ -315,14 +360,7 @@ impl ConnService {
                         let (request_id, span, started) = begin(inner, input.method(), client_id);
                         span.record("route", pattern);
                         let is_head = *input.method() == Method::HEAD;
-                        let direct = if defer_id
-                            && hooks.pre_parsing.is_empty()
-                            && hooks.pre_handler.is_empty()
-                        {
-                            route.core.handler.call_from_route(input.uri(), &mut params)
-                        } else {
-                            None
-                        };
+                        let direct = input.direct_handler(&route.core, &mut params);
                         let work = direct.unwrap_or_else(|| {
                             let (mut parts, lazy) = input.into_parts();
                             let body = body.into_http_body(config.max_body_bytes);
@@ -371,16 +409,18 @@ impl ConnService {
                     let client_id = input.request_id();
                     let (request_id, span, started) = begin(inner, input.method(), client_id);
                     let _entered = span.enter();
-                    let response = response.render(&request_id, config);
+                    let is_head = *input.method() == Method::HEAD;
+                    let reply = finish_unrouted(
+                        response,
+                        &request_id,
+                        is_head,
+                        &span,
+                        started,
+                        defer_id,
+                        config,
+                    );
                     return Ok(CallFuture::Unrouted {
-                        response: Some(finish(
-                            response,
-                            &request_id,
-                            *input.method() == Method::HEAD,
-                            &span,
-                            started,
-                            defer_id,
-                        )),
+                        response: Some(reply),
                         request_id,
                     });
                 }
@@ -417,8 +457,35 @@ fn begin(
 }
 
 pub(crate) enum Reply {
+    Missing(&'static crate::error::ProblemTemplate, Arc<str>),
     Buffered(Response),
     Http(http::Response<HttpBody>),
+}
+
+fn finish_unrouted(
+    response: crate::service::Unrouted,
+    id: &Arc<str>,
+    is_head: bool,
+    span: &tracing::Span,
+    started: Option<Instant>,
+    buffered: bool,
+    config: &crate::config::ServerConfig,
+) -> Reply {
+    if buffered && !is_head {
+        if let Some(template) = response.fixed_template() {
+            tracing::debug!(request_id = %id, code = crate::codes::NOT_FOUND.id, status = 404u16, "request rejected");
+            crate::service::record_completion(span, started, http::StatusCode::NOT_FOUND);
+            return Reply::Missing(template, Arc::clone(id));
+        }
+    }
+    finish(
+        response.render(id, config),
+        id,
+        is_head,
+        span,
+        started,
+        buffered,
+    )
 }
 
 fn finish(
@@ -503,6 +570,12 @@ impl Future for CallFuture {
             result.map(|response| match response {
                 Reply::Http(response) => response,
                 Reply::Buffered(response) => response.into_http(),
+                Reply::Missing(template, id) => Response::typed(
+                    HttpBody::from(template.body(&id)),
+                    crate::response::ContentType::Problem,
+                )
+                .with_status(http::StatusCode::NOT_FOUND)
+                .into_http(),
             })
         })
     }

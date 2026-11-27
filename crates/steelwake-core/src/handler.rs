@@ -43,6 +43,16 @@ pub trait Handler<T>: Clone + Send + Sync + 'static {
         self.call_without_request()
     }
 
+    /// Invokes a single body extractor on an already bounded JSON payload.
+    #[doc(hidden)]
+    fn call_from_json(
+        &self,
+        _request: &bytes::Bytes,
+        _offset: usize,
+    ) -> Option<BoxFuture<'static, Response>> {
+        None
+    }
+
     /// Providers required by the extractors.
     fn requirements(out: &mut Vec<Requirement>);
 }
@@ -53,6 +63,12 @@ trait ErasedHandler: Send + Sync {
         &self,
         uri: &http::Uri,
         params: &mut Vec<(String, String)>,
+    ) -> Option<BoxFuture<'static, Response>>;
+    #[cfg(feature = "server")]
+    fn call_from_json(
+        &self,
+        request: &bytes::Bytes,
+        offset: usize,
     ) -> Option<BoxFuture<'static, Response>>;
     fn call(&self, ctx: Context, hooks: Stages) -> BoxFuture<'static, Response>;
     fn requirements(&self, out: &mut Vec<Requirement>);
@@ -79,6 +95,15 @@ where
         params: &mut Vec<(String, String)>,
     ) -> Option<BoxFuture<'static, Response>> {
         self.handler.call_from_route(uri, params)
+    }
+
+    #[cfg(feature = "server")]
+    fn call_from_json(
+        &self,
+        request: &bytes::Bytes,
+        offset: usize,
+    ) -> Option<BoxFuture<'static, Response>> {
+        self.handler.call_from_json(request, offset)
     }
 
     fn requirements(&self, out: &mut Vec<Requirement>) {
@@ -113,6 +138,15 @@ impl BoxedHandler {
         params: &mut Vec<(String, String)>,
     ) -> Option<BoxFuture<'static, Response>> {
         self.0.call_from_route(uri, params)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn call_from_json(
+        &self,
+        request: &bytes::Bytes,
+        offset: usize,
+    ) -> Option<BoxFuture<'static, Response>> {
+        self.0.call_from_json(request, offset)
     }
 
     pub(crate) fn requirements(&self) -> Vec<Requirement> {
@@ -191,6 +225,27 @@ fn run_stage_cold(select: StageSelect, ctx: &mut Context) -> BoxFuture<'_, Stage
     })
 }
 
+macro_rules! single_json_handler {
+    ([]) => {
+        fn call_from_json(
+            &self,
+            request: &bytes::Bytes,
+            offset: usize,
+        ) -> Option<BoxFuture<'static, Response>> {
+            let extract = <Last as FromRequest<M>>::FROM_JSON?;
+            let body = request.slice(offset..);
+            let handler = self.clone();
+            Some(Box::pin(async move {
+                match extract(&body) {
+                    Ok(value) => handler(value).await.into_response(),
+                    Err(error) => error.into_response(),
+                }
+            }))
+        }
+    };
+    ([$($part:ident),+]) => {};
+}
+
 macro_rules! impl_handler {
     ([$($ty:ident),*]) => {
         #[allow(non_snake_case)]
@@ -240,6 +295,8 @@ macro_rules! impl_handler {
                     self($($ty,)* last).await.into_response()
                 })
             }
+
+            single_json_handler!([$($ty),*]);
 
             fn call_from_route(&self, uri: &http::Uri, params: &mut Vec<(String, String)>) -> Option<BoxFuture<'static, Response>> {
                 $(let $ty = <$ty as FromRequestParts>::FROM_ROUTE?;)*

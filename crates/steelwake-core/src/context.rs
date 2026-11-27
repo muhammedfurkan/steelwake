@@ -365,22 +365,26 @@ impl Context {
         let limit = self.head.config().json_limit();
         reject_declared_oversize(self.head.declared_length(), limit)?;
         let bytes = self.take_body()?.read_to_bytes(limit).await?;
-        serde_json::from_slice(&bytes).map_err(|err| {
-            use serde_json::error::Category;
-            match err.classify() {
-                Category::Data => AppError::from_code(
-                    &codes::UNPROCESSABLE,
-                    "The request body does not match the expected shape.",
-                )
-                .with_source(err),
-                Category::Syntax | Category::Eof | Category::Io => AppError::from_code(
-                    &codes::MALFORMED_JSON,
-                    "The request body is not valid JSON.",
-                )
-                .with_source(err),
-            }
-        })
+        parse_json(&bytes)
     }
+}
+
+pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|err| {
+        use serde_json::error::Category;
+        match err.classify() {
+            Category::Data => AppError::from_code(
+                &codes::UNPROCESSABLE,
+                "The request body does not match the expected shape.",
+            )
+            .with_source(err),
+            Category::Syntax | Category::Eof | Category::Io => AppError::from_code(
+                &codes::MALFORMED_JSON,
+                "The request body is not valid JSON.",
+            )
+            .with_source(err),
+        }
+    })
 }
 
 /// Rejects a declared `Content-Length` over `limit` before reading anything.
