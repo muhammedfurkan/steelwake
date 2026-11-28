@@ -1,4 +1,4 @@
-//! Steelwake — simple by design, powerful by Rust. (Provisional name.)
+//! Steelwake — simple by design, powerful by Rust.
 //!
 //! A human-first, agent-first backend framework on Hyper, Tokio and Tower.
 //!

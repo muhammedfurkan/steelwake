@@ -17,12 +17,11 @@ name = "{{name}}"
 path = "src/main.rs"
 
 [dependencies]
-# Steelwake is not published yet (unreleased), so it is a path dependency on a checkout.
-steelwake = { path = "{{steelwake_root}}/crates/steelwake", features = ["server"] }
+steelwake = { {{steelwake_source}}, features = ["server"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
-steelwake-testing = { path = "{{steelwake_root}}/crates/steelwake-testing" }
+steelwake-testing = { {{steelwake_testing_source}} }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

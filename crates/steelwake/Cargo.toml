@@ -1,13 +1,16 @@
 [package]
 name = "steelwake"
-description = "Steelwake: a human-first, agent-first Rust backend framework (provisional name)."
+description = "Steelwake: a human-first, agent-first Rust backend framework."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+keywords = ["web", "http", "framework", "backend", "api"]
+categories = ["web-programming::http-server"]
 
 [features]
 default = ["server"]

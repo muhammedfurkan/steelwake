@@ -6,12 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
 
 [dependencies]
 steelwake-core.workspace = true
-steelwake-postgres = { path = "../steelwake-postgres" }
+steelwake-postgres = { path = "../steelwake-postgres", version = "0.1.0" }
 futures-util.workspace = true
 getrandom.workspace = true
 jiff.workspace = true

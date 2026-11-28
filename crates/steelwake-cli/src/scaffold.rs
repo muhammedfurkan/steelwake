@@ -198,9 +198,29 @@ fn plain_path(display: &str) -> String {
     }
 }
 
-/// Renders the template. `steelwake_root` is the checkout the generated project depends on by path.
-pub(crate) fn render(template: Template, name: &str, steelwake_root: &Path) -> Vec<PlannedFile> {
-    let root = toml_string(&plain_path(&steelwake_root.display().to_string()));
+/// Renders the template. With `steelwake_root` the generated project depends on that checkout by path; without it, on the
+/// crates.io release matching this command-line tool (`major.minor` of its own version).
+pub(crate) fn render(
+    template: Template,
+    name: &str,
+    steelwake_root: Option<&Path>,
+) -> Vec<PlannedFile> {
+    let (steelwake_source, testing_source) = match steelwake_root {
+        Some(root) => {
+            let root = toml_string(&plain_path(&root.display().to_string()));
+            (
+                format!("path = \"{root}/crates/steelwake\""),
+                format!("path = \"{root}/crates/steelwake-testing\""),
+            )
+        }
+        None => {
+            let version = registry_requirement();
+            (
+                format!("version = \"{version}\""),
+                format!("version = \"{version}\""),
+            )
+        }
+    };
     let files = match template {
         Template::Minimal => MINIMAL,
         Template::Modular => MODULAR,
@@ -212,9 +232,19 @@ pub(crate) fn render(template: Template, name: &str, steelwake_root: &Path) -> V
             contents: body
                 .replace("{{name}}", name)
                 .replace("{{lib_name}}", &name.replace('-', "_"))
-                .replace("{{steelwake_root}}", &root),
+                .replace("{{steelwake_source}}", &steelwake_source)
+                .replace("{{steelwake_testing_source}}", &testing_source),
         })
         .collect()
+}
+
+/// The version requirement generated projects use for the published crates: this tool's own `major.minor`
+/// (pre-1.0 minor releases are the compatibility boundary).
+fn registry_requirement() -> String {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("1");
+    format!("{major}.{minor}")
 }
 
 /// Rejects anything that could escape `base`: absolute paths, `..`, and symlinks on the way.

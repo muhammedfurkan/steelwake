@@ -1,6 +1,6 @@
 # {{name}}
 
-A Steelwake application (the framework name is provisional).
+A Steelwake application.
 
 ```bash
 cargo run                 # serve on http://127.0.0.1:3000

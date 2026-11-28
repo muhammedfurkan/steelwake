@@ -1,6 +1,6 @@
 # Başlangıç
 
-> Steelwake **değerlendirme aşamasında bir release candidate'tir, yayımlanmış bir framework değildir**: hiçbir şey yayımlanmadı, ad için marka açısından bir uygunluk onayı yok ([ADR 0026](../../adr/0026-rename-to-steelwake.html)) ve bağımsız bir güvenlik incelemesi hâlâ gerekiyor ([tehdit modeli](../threat-model.md)).
+> Steelwake **0.1 developer preview'dır, production framework'ü değildir**: API 0.x sürümleri arasında değişebilir, ad için yalnızca masa başı bir inceleme yapıldı ([ADR 0026](../../adr/0026-rename-to-steelwake.html)) ve hiçbir insan ya da üçüncü taraf güvenlik denetimi yapılmadı ([tehdit modeli](../threat-model.md)).
 
 ## İlk servis
 

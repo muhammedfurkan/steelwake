@@ -25,9 +25,9 @@ Status: accepted
 * **`dev`** watches the project with `notify`, debounces 300 ms, builds with
   `--message-format=json-render-diagnostics`, and runs the produced binary directly (`kill_on_drop`).
   A failed rebuild keeps the last good process running and reports `stale`. Ctrl-C reaps the child.
-* **Template pinning.** Generated projects depend on Steelwake by path (`--steelwake-path`, required) because
-  nothing is published and nothing may be published without maintainer approval. This flag is replaced by a
-  version requirement when a release is authorised.
+* **Template pinning.** Generated projects depend on the published crates with this tool's own `major.minor` as the
+  version requirement (0.x minor releases are the compatibility boundary). `--steelwake-path` points them at a checkout
+  instead, for working on Steelwake itself. Until 0.1.0 the flag was required because nothing was published.
 * **MSRV.** `steelwake-cli` declares `rust-version = "1.88"` (`notify` 8). Library crates stay at 1.85; the
   MSRV job excludes the CLI. Clippy reads one workspace `clippy.toml`, so it prints a harmless
   "MSRV differs" warning for the CLI.
