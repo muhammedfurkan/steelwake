@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::convert::Infallible;
+use std::fmt;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
@@ -10,18 +11,35 @@ use serde::Serialize;
 
 use crate::body::HttpBody;
 use crate::error::{AppError, Result};
+use crate::secret::RedactedHeaders;
 
 /// An HTTP response produced by a handler.
 ///
 /// An error converted into a `Response` stays pending until the service
 /// boundary, where it is rendered as problem+json with the request ID.
-#[derive(Debug)]
+///
+/// `Debug` never prints the values of `Set-Cookie`, `Authorization`, `Proxy-Authorization` or `Cookie` headers.
 pub struct Response {
     body: HttpBody,
     status: StatusCode,
     parts: Option<Box<http::response::Parts>>,
     error: Option<AppError>,
     standard: Option<ContentType>,
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("Response");
+        shown.field("status", &self.status);
+        if let Some(parts) = &self.parts {
+            shown.field("headers", &RedactedHeaders(&parts.headers));
+        }
+        shown
+            .field("body", &self.body)
+            .field("error", &self.error)
+            .field("standard", &self.standard)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Response {

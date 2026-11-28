@@ -2,7 +2,8 @@
 //!
 //! Decoding happens exactly once, per parameter, after routing on the raw
 //! path. Malformed escapes and bytes that could smuggle path structure past
-//! routing or authorisation (`/`, `\`, NUL, control characters) are rejected.
+//! routing or authorisation (`/`, `\`, NUL, control characters) are rejected. A wildcard capture is also rejected
+//! if, once decoded, it contains a `.` or `..` path segment (`%2e%2e` included).
 
 use std::fmt;
 
@@ -16,6 +17,8 @@ pub enum DecodeError {
     InvalidUtf8,
     /// The decoded value contains `/`, `\`, NUL or a control character.
     ForbiddenByte,
+    /// A wildcard capture contains a `.` or `..` path segment once decoded.
+    DotSegment,
 }
 
 impl fmt::Display for DecodeError {
@@ -24,6 +27,7 @@ impl fmt::Display for DecodeError {
             Self::MalformedEscape => "malformed percent-escape",
             Self::InvalidUtf8 => "decoded value is not valid UTF-8",
             Self::ForbiddenByte => "decoded value contains a forbidden byte",
+            Self::DotSegment => "decoded wildcard contains a `.` or `..` path segment",
         })
     }
 }
@@ -43,9 +47,16 @@ fn forbidden(byte: u8) -> bool {
     byte == b'/' || byte == b'\\' || byte < 0x20 || byte == 0x7f
 }
 
+/// Whether a (decoded) wildcard capture has a `.` or `..` segment.
+fn has_dot_segment(value: &str) -> bool {
+    value
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+}
+
 /// Decodes one path parameter value. `allow_raw_slash` is true for wildcard
 /// captures, whose literal `/` separators are legitimate (an *encoded* slash is
-/// still rejected).
+/// still rejected) and which must not contain a `.` or `..` segment.
 pub(crate) fn decode_param_into(
     raw: &str,
     allow_raw_slash: bool,
@@ -60,6 +71,9 @@ pub(crate) fn decode_param_into(
             .any(|&b| forbidden(b) && !(allow_raw_slash && b == b'/'))
         {
             return Err(DecodeError::ForbiddenByte);
+        }
+        if allow_raw_slash && has_dot_segment(raw) {
+            return Err(DecodeError::DotSegment);
         }
         raw.clone_into(dest);
         return Ok(());
@@ -95,7 +109,11 @@ pub(crate) fn decode_param_into(
             i += 1;
         }
     }
-    *dest = String::from_utf8(out).map_err(|_| DecodeError::InvalidUtf8)?;
+    let decoded = String::from_utf8(out).map_err(|_| DecodeError::InvalidUtf8)?;
+    if allow_raw_slash && has_dot_segment(&decoded) {
+        return Err(DecodeError::DotSegment);
+    }
+    *dest = decoded;
     Ok(())
 }
 
@@ -163,6 +181,57 @@ mod tests {
         assert_eq!(decode_param("a\\b", true), Err(DecodeError::ForbiddenByte));
     }
 
+    #[test]
+    fn wildcards_reject_dot_segments_raw_or_encoded() {
+        for bad in [
+            ".",
+            "..",
+            "./a",
+            "../a",
+            "a/.",
+            "a/..",
+            "a/./b",
+            "a/../b",
+            "%2e",
+            "%2E%2e",
+            "%2e%2e/%2e%2e/etc/passwd",
+            ".%2e",
+            "a/%2e%2E/b",
+            "a/.%2E",
+        ] {
+            assert_eq!(
+                decode_param(bad, true),
+                Err(DecodeError::DotSegment),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn wildcards_keep_names_that_merely_contain_dots() {
+        for fine in [
+            "a.b",
+            ".hidden",
+            "...",
+            "a/...",
+            "a/b.",
+            "a/.b/c",
+            "..a",
+            "a..",
+            "%2e%2ea",
+            "a/%2e%2e%2e",
+        ] {
+            assert!(decode_param(fine, true).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn single_segment_parameters_are_not_wildcards() {
+        // The dot-segment rule is the wildcard's: a single segment has no separators to climb with.
+        assert_eq!(decode_param("..", false).unwrap(), "..");
+        assert_eq!(decode_param("%2e", false).unwrap(), ".");
+    }
+
     mod properties {
         use super::*;
         use proptest::prelude::*;
@@ -195,6 +264,13 @@ mod tests {
                 if let Ok(value) = decode_param(&input, false) {
                     prop_assert!(!value.contains('/') && !value.contains('\\'));
                     prop_assert!(value.bytes().all(|b| b >= 0x20 && b != 0x7f));
+                }
+            }
+
+            #[test]
+            fn an_accepted_wildcard_never_has_a_dot_segment(input in "[%0-9a-fA-F/a-z.]{0,32}") {
+                if let Ok(value) = decode_param(&input, true) {
+                    prop_assert!(value.split('/').all(|segment| segment != "." && segment != ".."));
                 }
             }
 

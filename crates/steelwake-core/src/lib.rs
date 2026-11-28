@@ -30,6 +30,8 @@ mod extract;
 mod fast;
 #[cfg(feature = "server")]
 mod h1;
+#[cfg(feature = "tls")]
+mod h2_conn;
 mod handler;
 pub mod hooks;
 #[cfg(feature = "server")]

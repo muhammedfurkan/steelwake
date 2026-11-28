@@ -117,6 +117,8 @@ codes! {
     INVALID_PATH_PARAM = ("SWK-E104", "Invalid path parameter", BAD_REQUEST, Runtime);
     /// Reading the request body failed.
     BODY_READ_FAILED = ("SWK-E105", "Request body could not be read", BAD_REQUEST, Runtime);
+    /// The peer stopped sending the request body for longer than `body_read_timeout`.
+    BODY_READ_TIMEOUT = ("SWK-E106", "Request body timed out", REQUEST_TIMEOUT, Runtime);
     /// Credentials are missing or invalid.
     UNAUTHORIZED = ("SWK-E110", "Unauthorized", UNAUTHORIZED, Runtime);
     /// The caller lacks permission.

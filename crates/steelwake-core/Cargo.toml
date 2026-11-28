@@ -34,6 +34,10 @@ tls = [
     "dep:tokio-rustls",
 ]
 
+[[test]]
+name = "h2_limits"
+required-features = ["tls"]
+
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true

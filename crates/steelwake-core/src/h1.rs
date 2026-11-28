@@ -46,6 +46,7 @@ use tokio::time::{Instant, Sleep};
 use crate::body::HttpBody;
 use crate::config::ServerConfig;
 use crate::fast::{BufferedHead, BufferedPayload, CallFuture, ConnService, Reply};
+use crate::lazy_timer::deadline_after;
 
 /// Headers one request may carry on this path; more go to Hyper (which allows 100 by default).
 const MAX_HEADERS: usize = 64;
@@ -357,7 +358,9 @@ impl HeaderDeadline {
 
     fn poll(&mut self, cx: &mut TaskContext<'_>) -> Poll<()> {
         let timeout = self.timeout;
-        let target = *self.target.get_or_insert_with(|| Instant::now() + timeout);
+        let target = *self
+            .target
+            .get_or_insert_with(|| deadline_after(Instant::now(), timeout));
         let sleep = self
             .sleep
             .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(target)));
@@ -1548,6 +1551,15 @@ mod tests {
             all.extend_from_slice(&small[..n]);
         }
         assert_eq!(all, b"GET / HTTP/1.1\r\nrest");
+    }
+
+    #[tokio::test]
+    async fn a_huge_header_timeout_does_not_overflow_the_clock() {
+        tokio::time::pause();
+        let mut deadline = HeaderDeadline::new(Duration::MAX);
+        let waker = futures_util::task::noop_waker();
+        let mut cx = TaskContext::from_waker(&waker);
+        assert!(deadline.poll(&mut cx).is_pending());
     }
 
     #[tokio::test]

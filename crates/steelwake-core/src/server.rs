@@ -665,6 +665,8 @@ where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     use h2_limits::*;
+    let activity = Arc::new(crate::h2_conn::Activity::default());
+    let service = crate::h2_conn::TrackedService::new(conn.hyper_service(), Arc::clone(&activity));
     let connection = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
         .timer(hyper_util::rt::TokioTimer::new())
         .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
@@ -676,10 +678,22 @@ where
         .max_header_list_size(u32::try_from(conn.config.max_header_bytes).unwrap_or(u32::MAX))
         .keep_alive_interval(KEEP_ALIVE_INTERVAL)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
-        .serve_connection(io, conn.hyper_service());
-    let result = drive(
+        .serve_connection(io, service);
+    let limits = crate::h2_conn::Limits {
+        first_stream: conn.config.http2_first_stream_timeout,
+        idle: conn.config.http2_idle_timeout,
+        max_age: conn.config.http2_max_connection_age,
+        grace: conn.config.handler_deadline,
+    };
+    let lifecycle = crate::h2_conn::Lifecycle::new(
         connection,
         hyper::server::conn::http2::Connection::graceful_shutdown,
+        activity,
+        limits,
+    );
+    let result = drive(
+        lifecycle,
+        crate::h2_conn::Lifecycle::graceful_shutdown,
         &conn.signals,
     )
     .await;

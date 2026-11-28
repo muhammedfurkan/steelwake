@@ -4,6 +4,8 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
+#[cfg(feature = "server")]
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
@@ -19,6 +21,8 @@ use crate::error::{AppError, BoxError};
 pub enum BodyError {
     /// The configured byte limit was exceeded.
     LimitExceeded,
+    /// The peer sent no body bytes for longer than the configured body read timeout.
+    TimedOut,
     /// The underlying transport or producer failed.
     Read(BoxError),
 }
@@ -27,6 +31,7 @@ impl fmt::Display for BodyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LimitExceeded => f.write_str("body length limit exceeded"),
+            Self::TimedOut => f.write_str("body read timed out"),
             Self::Read(err) => write!(f, "body read failed: {err}"),
         }
     }
@@ -35,7 +40,7 @@ impl fmt::Display for BodyError {
 impl StdError for BodyError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::LimitExceeded => None,
+            Self::LimitExceeded | Self::TimedOut => None,
             Self::Read(err) => Some(&**err),
         }
     }
@@ -136,6 +141,21 @@ impl HttpBody {
         }
     }
 
+    /// This body, keeping `guard` alive until the body is finished or dropped. The body must be a stream: a buffered
+    /// body is handed over at once and needs no guard.
+    #[cfg(feature = "tls")]
+    pub(crate) fn holding<G: Send + 'static>(self, guard: G) -> Self {
+        Self {
+            repr: Repr::Boxed(
+                Guarded {
+                    body: self,
+                    _guard: guard,
+                }
+                .boxed_unsync(),
+            ),
+        }
+    }
+
     /// Wraps any compatible body, including streaming ones, without buffering it.
     pub fn new<B>(body: B) -> Self
     where
@@ -191,12 +211,119 @@ impl HttpBody {
         match self.limited(limit).collect().await {
             Ok(collected) => Ok(collected.to_bytes()),
             Err(BodyError::LimitExceeded) => Err(AppError::payload_too_large(limit)),
+            Err(BodyError::TimedOut) => Err(AppError::body_read_timeout()),
             Err(BodyError::Read(cause)) => Err(AppError::from_code(
                 &codes::BODY_READ_FAILED,
                 "The request body could not be read.",
             )
             .with_source(cause)),
         }
+    }
+}
+
+#[cfg(feature = "tls")]
+pin_project_lite::pin_project! {
+    /// A body that owns something until it is done.
+    struct Guarded<G> {
+        #[pin]
+        body: HttpBody,
+        _guard: G,
+    }
+}
+
+#[cfg(feature = "tls")]
+impl<G> Body for Guarded<G> {
+    type Data = Bytes;
+    type Error = BodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+        self.project().body.poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+#[cfg(feature = "server")]
+pin_project_lite::pin_project! {
+    /// A request body that fails with [`BodyError::TimedOut`] once the peer has sent nothing for `limit`.
+    ///
+    /// The timer exists only while the inner body is waiting for the peer: it is created the first time the body
+    /// returns `Pending` (a body that is read in one go never allocates it), restarts with every frame, and is
+    /// not running while the handler is busy with data that has already arrived. Only bodies that Hyper streams are
+    /// wrapped; requests whose body the connection loop has already read in full do not come through here.
+    pub(crate) struct IdleTimeout<B> {
+        #[pin]
+        inner: B,
+        limit: Duration,
+        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+        armed: bool,
+    }
+}
+
+#[cfg(feature = "server")]
+impl<B> IdleTimeout<B> {
+    pub(crate) fn new(inner: B, limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            sleep: None,
+            armed: false,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl<B> Body for IdleTimeout<B>
+where
+    B: Body,
+    B::Error: Into<BoxError>,
+{
+    type Data = B::Data;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<B::Data>, BoxError>>> {
+        let this = self.project();
+        if let Poll::Ready(frame) = this.inner.poll_frame(cx) {
+            *this.armed = false;
+            return Poll::Ready(frame.map(|result| result.map_err(Into::into)));
+        }
+        let deadline = crate::lazy_timer::deadline_after(tokio::time::Instant::now(), *this.limit);
+        let sleep = match this.sleep {
+            Some(sleep) => {
+                if !*this.armed {
+                    sleep.as_mut().reset(deadline);
+                }
+                sleep
+            }
+            None => this
+                .sleep
+                .insert(Box::pin(tokio::time::sleep_until(deadline))),
+        };
+        *this.armed = true;
+        match sleep.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(BodyError::TimedOut)))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -373,5 +500,81 @@ mod tests {
             Poll::Ready(None)
         ));
         assert!(body.is_end_stream());
+    }
+
+    #[cfg(feature = "server")]
+    mod idle {
+        use super::*;
+        use tokio::sync::mpsc;
+
+        /// A body fed by the test: frames as sent, the end when the sender is dropped.
+        struct Fed(mpsc::UnboundedReceiver<Bytes>);
+
+        impl Body for Fed {
+            type Data = Bytes;
+            type Error = std::io::Error;
+
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                cx: &mut TaskContext<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+                self.0
+                    .poll_recv(cx)
+                    .map(|bytes| bytes.map(|b| Ok(Frame::data(b))))
+            }
+        }
+
+        fn fed() -> (mpsc::UnboundedSender<Bytes>, IdleTimeout<Fed>, Duration) {
+            let limit = Duration::from_millis(500);
+            let (tx, rx) = mpsc::unbounded_channel();
+            (tx, IdleTimeout::new(Fed(rx), limit), limit)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_silent_body_fails_with_timed_out_after_the_limit() {
+            let (_tx, body, limit) = fed();
+            let body = HttpBody::new_limited(body, 1024);
+            let started = tokio::time::Instant::now();
+            let result = body.collect().await;
+            assert!(matches!(result, Err(BodyError::TimedOut)), "{result:?}");
+            assert_eq!(started.elapsed(), limit);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn every_frame_restarts_the_clock() {
+            let (tx, body, limit) = fed();
+            let reader = tokio::spawn(HttpBody::new_limited(body, 1024).collect());
+            // Four pauses of 80% of the limit: 1.6 limits in total, never a full limit without bytes.
+            for _ in 0..4 {
+                tokio::time::sleep(limit * 4 / 5).await;
+                tx.send(Bytes::from_static(b"ab")).unwrap();
+            }
+            drop(tx);
+            let collected = reader.await.unwrap().unwrap().to_bytes();
+            assert_eq!(collected, "abababab");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_slow_handler_is_not_timed_out_for_data_that_has_arrived() {
+            let (tx, body, limit) = fed();
+            tx.send(Bytes::from_static(b"ready")).unwrap();
+            let mut body = std::pin::pin!(body);
+            // The handler does not poll for several limits; the timer only runs while the body waits for the peer.
+            tokio::time::sleep(limit * 5).await;
+            let frame = body.frame().await.unwrap().unwrap();
+            assert_eq!(frame.into_data().unwrap(), "ready");
+        }
+
+        #[tokio::test]
+        async fn an_ended_body_is_stored_inline_and_never_arms_a_timer() {
+            let empty = HttpBody::new_limited(
+                IdleTimeout::new(
+                    http_body_util::Empty::<Bytes>::new(),
+                    Duration::from_secs(1),
+                ),
+                10,
+            );
+            assert!(matches!(empty.repr, Repr::Empty));
+        }
     }
 }
