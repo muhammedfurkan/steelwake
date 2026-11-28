@@ -262,6 +262,42 @@ async fn a_disconnecting_client_is_noticed_and_its_slot_freed() {
 }
 
 #[tokio::test]
+async fn one_peer_cannot_hold_more_streams_than_max_per_peer() {
+    let probe = Arc::new(Probe::default());
+    let mut cfg = config();
+    cfg.max_connections = 10;
+    cfg.max_per_peer = 2;
+    cfg.sse.heartbeat_interval_ms = 100;
+    let server = start(cfg, &probe).await;
+
+    let mut first = http_get(server.addr(), "/watch", &[]).await;
+    let (open, _) = read_until(&mut first, ": stream open", T).await;
+    assert!(open);
+    let mut second = http_get(server.addr(), "/watch", &[]).await;
+    let (open, _) = read_until(&mut second, ": stream open", T).await;
+    assert!(open);
+
+    let mut third = http_get(server.addr(), "/watch", &[]).await;
+    let (_, refused) = read_until(&mut third, "\r\n\r\n", T).await;
+    assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+    assert!(
+        refused.to_ascii_lowercase().contains("retry-after"),
+        "{refused}"
+    );
+    assert_eq!(server.get("/health").send().await.unwrap().text(), "ok");
+
+    drop(first);
+    eventually("the peer's slot is released", T, || async {
+        let mut again = http_get(server.addr(), "/watch", &[]).await;
+        let (_, text) = read_until(&mut again, "\r\n\r\n", T).await;
+        text.starts_with("HTTP/1.1 200")
+    })
+    .await;
+    drop(second);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_client_that_never_reads_is_cut_off_and_resources_are_reclaimed() {
     let probe = Arc::new(Probe::default());
     let mut cfg = config();

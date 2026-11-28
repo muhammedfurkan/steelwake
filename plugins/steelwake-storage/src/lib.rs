@@ -10,6 +10,12 @@
 //!
 //! Built on the maintained `object_store` crate (Apache Arrow project) with `ring`; no AWS SDK.
 //!
+//! **Know the limits of presigned URLs:** expiry is enforced by the S3 service (`X-Amz-Expires`), not by this crate;
+//! [`Storage::presign_put`] relies on the service verifying `x-amz-checksum-sha256`, and without a content type the uploader
+//! chooses the stored `Content-Type`. Serve user-uploaded objects from a separate origin and with
+//! [`Storage::presign_get_attachment`]; never from the bucket origin of your application. The HTTP client follows redirects and
+//! honours `HTTP_PROXY`/`HTTPS_PROXY` (unlike the OIDC client), which only matters when `endpoint` is not fixed by you.
+//!
 //! **Not provided:** multipart presigning, bucket management, listing, server-side encryption options, object versioning,
 //! conditional writes. Writes overwrite; see [`Storage::put`] for what that means for retries.
 
@@ -640,6 +646,38 @@ impl Storage {
         })
     }
 
+    /// Like [`Storage::presign_get`], but the signed URL also carries `response-content-disposition=attachment`, so the
+    /// service answers with `Content-Disposition: attachment` and a browser saves the object instead of rendering it.
+    /// Use it for anything a user uploaded and another user may open (HTML and SVG would otherwise run script in the
+    /// origin that serves the bucket). The parameter is covered by the signature: it cannot be removed or changed.
+    ///
+    /// Requires a service that honours the `response-content-disposition` query parameter (AWS S3 and most compatible
+    /// services do). It does not change the stored `Content-Type`.
+    ///
+    /// # Errors
+    /// As [`Storage::presign_get`].
+    pub async fn presign_get_attachment(
+        &self,
+        key: &str,
+        expires_in: Duration,
+    ) -> Result<PresignedUrl> {
+        let path = self.path(key)?;
+        let expires_in = self.expiry(expires_in)?;
+        let options = SignedUrlOptions::default()
+            .with_query([("response-content-disposition", "attachment")]);
+        let url = self
+            .store
+            .signed_url_opts(http::Method::GET, &path, expires_in, &options)
+            .await
+            .map_err(|e| map_error(&e, "presign"))?;
+        Ok(PresignedUrl {
+            url: url.to_string(),
+            method: "GET",
+            expires_at: now_unix() + i64::try_from(expires_in.as_secs()).unwrap_or(i64::MAX),
+            required_headers: Vec::new(),
+        })
+    }
+
     /// A URL that lets whoever holds it **upload one specific content** to `key` until it expires.
     ///
     /// The SHA-256 of the content (and the content type, when given) are **signed into the URL** as `x-amz-checksum-sha256` and
@@ -651,6 +689,10 @@ impl Storage {
     /// maximum size (that needs an S3 POST policy, which this crate does not offer), and `object_store` refuses to sign
     /// `Content-Length`. For uploads of unknown content go through your own handler and [`Storage::put_stream`], which enforces
     /// the limit. The upload overwrites an existing object; the bytes are not inspected by this process.
+    ///
+    /// **Pass a fixed `content_type`** for user uploads: without one the uploader chooses the stored `Content-Type`, and
+    /// `text/html` or `image/svg+xml` objects served from the bucket's origin run script there. Expiry is enforced by the
+    /// service, and the checksum only if the service verifies `x-amz-checksum-sha256`.
     ///
     /// # Errors
     /// `400` for an invalid key, content type or expiry.

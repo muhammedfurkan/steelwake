@@ -8,8 +8,15 @@
 //! * [`install`]: registers the pool as a provider and closes it on shutdown.
 //!
 //! Always bind values (`sqlx::query("… $1").bind(x)`); never format user input into SQL.
-//! TLS (rustls) is configured with [`SslMode`]: `verify-full` for production, which the configuration requires when
-//! `production` is set. `SQLx`'s own default is `prefer`, which an active attacker can downgrade to plain text.
+//! TLS (rustls) is configured with [`SslMode`]: `verify-full` for production. When `production` is set, the
+//! configuration requires `verify-full` for any connection that leaves the machine; `verify-ca` is accepted only with
+//! `ssl_root_cert` (a private CA), because against the system trust store it does not check the host name.
+//! `SQLx`'s own default is `prefer`, which an active attacker can downgrade to plain text.
+//!
+//! Related facts for operators: the `testing` feature starts a throwaway server with `trust` authentication on
+//! `127.0.0.1`: never use it on a shared host. Queue tables (`steelwake_jobs`) and migration bookkeeping are created
+//! and queried **unqualified**, so they live in the first schema of the connection's `search_path`: give the
+//! application role a `search_path` you control.
 
 mod config;
 mod error;

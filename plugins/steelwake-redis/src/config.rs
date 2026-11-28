@@ -83,6 +83,11 @@ pub struct RedisConfig {
     /// PEM client private key for mutual TLS (`rediss://` only; requires `tls_client_cert_file`).
     #[serde(default)]
     pub tls_client_key_file: Option<String>,
+    /// Accept a URL that sends a password over plain `redis://` to a host that is not loopback (`localhost`,
+    /// `127.0.0.0/8`, `::1`). Default `false`: validation refuses it, because the password (and every cached value)
+    /// would cross the network in cleartext. Set it only on a network you fully trust; prefer `rediss://`.
+    #[serde(default)]
+    pub allow_plaintext: bool,
 }
 
 impl RedisConfig {
@@ -106,7 +111,15 @@ impl RedisConfig {
             tls_ca_file: None,
             tls_client_cert_file: None,
             tls_client_key_file: None,
+            allow_plaintext: false,
         }
+    }
+
+    /// Allow a password over plain `redis://` to a non-loopback host (see [`RedisConfig::allow_plaintext`]).
+    #[must_use]
+    pub fn allow_plaintext(mut self, allow: bool) -> Self {
+        self.allow_plaintext = allow;
+        self
     }
 
     /// Verify the server against the CA bundle in `ca_file` (PEM). Only meaningful with a `rediss://` URL.
@@ -133,6 +146,36 @@ impl RedisConfig {
         self.url.expose().starts_with("rediss://")
     }
 
+    /// What is wrong with the URL, if anything: `(code, message)`. The message never contains the URL.
+    fn url_problem(&self) -> Option<(&'static str, &'static str)> {
+        let url = self.url.expose();
+        if !(url.starts_with("redis://")
+            || url.starts_with("rediss://")
+            || url.starts_with("unix://"))
+        {
+            return Some((
+                "scheme",
+                "must start with redis://, rediss:// (TLS) or unix://",
+            ));
+        }
+        let Ok(client) = redis::Client::open(url.as_str()) else {
+            return Some(("format", "is not a valid Redis connection URL"));
+        };
+        if url.starts_with("rediss://") && url.contains("#insecure") {
+            return Some((
+                "insecure",
+                "certificate verification cannot be disabled (remove #insecure)",
+            ));
+        }
+        if !self.allow_plaintext && sends_password_in_cleartext(&client) {
+            return Some((
+                "plaintext",
+                "sends a password over plain redis:// to a host that is not loopback: use rediss:// (or set allow_plaintext on a fully trusted network)",
+            ));
+        }
+        None
+    }
+
     /// Checks every field; the error lists each problem by field path and never contains the URL.
     ///
     /// # Errors
@@ -142,24 +185,8 @@ impl RedisConfig {
         let mut bad = |path: &str, code: &'static str, message: &'static str| {
             issues.push(FieldIssue::new(format!("redis.{path}"), code, message));
         };
-        let url = self.url.expose();
-        if !(url.starts_with("redis://")
-            || url.starts_with("rediss://")
-            || url.starts_with("unix://"))
-        {
-            bad(
-                "url",
-                "scheme",
-                "must start with redis://, rediss:// (TLS) or unix://",
-            );
-        } else if redis::Client::open(url.as_str()).is_err() {
-            bad("url", "format", "is not a valid Redis connection URL");
-        } else if url.starts_with("rediss://") && url.contains("#insecure") {
-            bad(
-                "url",
-                "insecure",
-                "certificate verification cannot be disabled (remove #insecure)",
-            );
+        if let Some((code, message)) = self.url_problem() {
+            bad("url", code, message);
         }
         let tls_options = [
             ("tls_ca_file", &self.tls_ca_file),
@@ -238,6 +265,25 @@ impl RedisConfig {
         }
         Err(error)
     }
+}
+
+/// A password that would travel over an unencrypted TCP connection to another machine.
+fn sends_password_in_cleartext(client: &redis::Client) -> bool {
+    let info = client.get_connection_info();
+    let redis::ConnectionAddr::Tcp(host, _) = info.addr() else {
+        return false; // TLS, or a unix socket: nothing crosses a network in the clear
+    };
+    if info.redis_settings().password().is_none() {
+        return false;
+    }
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    !(host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback()))
 }
 
 /// A namespace is a plain label: it never contains `:` (the separator) or glob characters, so one

@@ -2,6 +2,9 @@
 //! TCP port (no Unix socket), trust authentication, `fsync` off. It is deleted when [`TestPostgres`] is dropped. It never
 //! reads or writes anything outside its own temporary directory and never uses a configured URL.
 //!
+//! **Test machines only.** Trust authentication means any local user (or any process in a shared container or CI
+//! runner) that finds the port can log in as the superuser; do not run it on a shared host.
+//!
 //! Needs the PostgreSQL server binaries (`initdb`, `pg_ctl`, `postgres`): on `PATH`, in
 //! `STEELWAKE_PG_BIN_DIR`, or in a common install location. If they are missing, [`TestPostgres::start`]
 //! returns an error naming what it looked for; tests must fail on it, not skip.

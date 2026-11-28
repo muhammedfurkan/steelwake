@@ -19,7 +19,6 @@ use hyper_util::rt::TokioIo;
 use steelwake_core::codes::{ErrorCode, ErrorPhase};
 use steelwake_core::{AppError, Context, PeerAddr, Response, Result, Shutdown};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
@@ -39,7 +38,7 @@ static UPGRADE_REQUIRED: ErrorCode = ErrorCode::new(
     ErrorPhase::Runtime,
 );
 
-use crate::{Realtime, WebSocketConfig, millis};
+use crate::{Permit, Realtime, WebSocketConfig, millis};
 
 #[derive(Debug, Clone)]
 pub(crate) struct WsSettings {
@@ -54,6 +53,7 @@ pub(crate) struct WsSettings {
     heartbeat: Duration,
     pong_timeout: Duration,
     close_timeout: Duration,
+    max_lifetime: Option<Duration>,
 }
 
 impl From<&WebSocketConfig> for WsSettings {
@@ -74,6 +74,7 @@ impl From<&WebSocketConfig> for WsSettings {
             heartbeat: millis(c.heartbeat_interval_ms),
             pong_timeout: millis(c.pong_timeout_ms),
             close_timeout: millis(c.close_timeout_ms),
+            max_lifetime: c.max_lifetime_ms.map(millis),
         }
     }
 }
@@ -173,9 +174,14 @@ impl WebSocket {
             })
     }
 
-    /// Starts the close handshake with `code` (`1000` normal) and `reason` (at most 123 bytes), then ends the session.
+    /// Starts the close handshake with `code` (`1000` normal) and `reason`, then ends the session.
+    ///
+    /// The reason is cut to at most 123 **bytes** (the RFC 6455 limit for a control frame), on a character boundary.
+    /// Only codes that may appear on the wire are sent: `1000`-`1003`, `1007`-`1014`, `3000`-`3999` and `4000`-`4999`.
+    /// Any other code (`1004`, `1005`, `1006`, `1015`, below `1000`, `1016`-`2999`, `5000` and up) is a programming
+    /// error and is replaced by `1011` (internal error).
     pub async fn close(self, code: u16, reason: &str) {
-        let reason: String = reason.chars().take(100).collect();
+        let (code, reason) = wire_close(code, reason);
         let _ = self
             .tx
             .send_timeout(Outgoing::Close(code, reason), self.send_timeout)
@@ -203,7 +209,7 @@ impl WebSocket {
 pub struct WebSocketUpgrade {
     response: Response,
     on_upgrade: OnUpgrade,
-    permit: OwnedSemaphorePermit,
+    permit: Permit,
     protocol: Option<String>,
     settings: Arc<WsSettings>,
     shutdown: Shutdown,
@@ -224,12 +230,15 @@ fn bad_upgrade(detail: &'static str) -> AppError {
 impl Realtime {
     /// Validates a WebSocket upgrade request and reserves a connection slot.
     ///
+    /// **Authenticate before calling this**: put a `steelwake-auth` hook on the route. This method checks the origin
+    /// policy and the caps, not who the caller is, and the caps are global and per peer IP (not per user).
+    ///
     /// Checks, in order: `GET` over HTTP/1.1, `Connection: upgrade`, `Upgrade: websocket`,
     /// `Sec-WebSocket-Version: 13` (else `426` advertising `13`), a 16-byte base64 `Sec-WebSocket-Key`, the **origin
-    /// policy** (`403`), the connection cap (`503`), and that the connection really can be upgraded.
+    /// policy** (`403`), the connection caps (`503` global, `429` per peer IP), and that the connection really can be upgraded.
     ///
     /// # Errors
-    /// `400`, `403`, `426` or `503` as above. Authentication is not checked here: put a `steelwake-auth` hook on the
+    /// `400`, `403`, `426`, `429` or `503` as above. Authentication is not checked here: put a `steelwake-auth` hook on the
     /// route so it runs before this.
     pub fn upgrade(&self, ctx: &mut Context) -> Result<WebSocketUpgrade> {
         let settings = Arc::new(self.ws.clone());
@@ -246,7 +255,8 @@ impl Realtime {
         check_origin(headers, &settings)?;
         let protocol = negotiate_protocol(headers, &settings)?;
 
-        let permit = self.acquire()?;
+        let peer = ctx.extensions().get::<PeerAddr>().map(|p| p.0);
+        let permit = self.acquire(peer.map(|p| p.ip()))?;
         let on_upgrade = ctx
             .extensions_mut()
             .remove::<OnUpgrade>()
@@ -254,7 +264,6 @@ impl Realtime {
         let shutdown = ctx.extensions().get::<Shutdown>().cloned().ok_or_else(|| {
             AppError::internal("no server shutdown handle: WebSockets need the network server")
         })?;
-        let peer = ctx.extensions().get::<PeerAddr>().map(|p| p.0);
 
         Ok(WebSocketUpgrade {
             response: switching_protocols(&key, protocol.as_deref())?,
@@ -421,9 +430,15 @@ fn close_code_for(error: &WsError) -> Option<CloseCode> {
     }
 }
 
+/// Per-session read buffer, allocated eagerly by the WebSocket library.
+const READ_BUFFER_BYTES: usize = 8 * 1024;
+
 /// The frame-level library settings for a session.
 fn library_config(settings: &WsSettings) -> WsLibConfig {
     WsLibConfig::default()
+        // The library allocates this per session up front (default 128 KiB); a socket reads in chunks this size and
+        // larger frames simply accumulate, so a small value only costs a few more reads.
+        .read_buffer_size(READ_BUFFER_BYTES)
         .max_message_size(Some(settings.max_message_bytes))
         .max_frame_size(Some(settings.max_frame_bytes))
         // Every frame is flushed as soon as it is written, so nothing is buffered between sends; the maximum only
@@ -435,6 +450,24 @@ fn library_config(settings: &WsSettings) -> WsLibConfig {
                 .saturating_mul(2)
                 .saturating_add(64 * 1024),
         )
+}
+
+/// The longest close reason that fits a control frame (125 bytes of payload minus the 2-byte code).
+const MAX_CLOSE_REASON_BYTES: usize = 123;
+
+/// Applies the rules of RFC 6455 section 7.4 to an application's close code and reason.
+fn wire_close(code: u16, reason: &str) -> (u16, String) {
+    let code = if CloseCode::from(code).is_allowed() {
+        code
+    } else {
+        tracing::warn!(target: "steelwake_realtime", code, "WebSocket::close called with a close code that is not valid on the wire; sending 1011");
+        u16::from(CloseCode::Error)
+    };
+    let mut end = reason.len().min(MAX_CLOSE_REASON_BYTES);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    (code, reason[..end].to_owned())
 }
 
 fn close_frame(code: CloseCode, reason: &str) -> WsMessage {
@@ -467,6 +500,8 @@ struct Pump<IO> {
     awaiting_pong: Option<Instant>,
     closing_until: Option<Instant>,
     shutdown_sent: bool,
+    /// When the session reaches `max_lifetime_ms`; `None` once the close for it has been sent (or when unlimited).
+    lifetime_deadline: Option<Instant>,
     counter: u32,
 }
 
@@ -500,6 +535,12 @@ where
     async fn on_shutdown(&mut self) -> ControlFlow<()> {
         self.shutdown_sent = true;
         self.start_closing(close_frame(CloseCode::Away, "server shutting down"))
+            .await
+    }
+
+    async fn on_lifetime_elapsed(&mut self) -> ControlFlow<()> {
+        self.lifetime_deadline = None;
+        self.start_closing(close_frame(CloseCode::Away, "session lifetime elapsed"))
             .await
     }
 
@@ -602,6 +643,7 @@ enum Event {
     /// Already dealt with inside the select.
     Handled,
     Shutdown,
+    Lifetime,
     ReceiverTooSlow,
     Incoming(Option<std::result::Result<WsMessage, WsError>>),
     Outgoing(Option<Outgoing>),
@@ -649,6 +691,7 @@ async fn run_session<IO, F, Fut>(
     let mut heartbeat = tokio::time::interval(settings.heartbeat);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.reset();
+    let lifetime_deadline = settings.max_lifetime.map(|l| Instant::now() + l);
     let mut pump = Pump {
         sink,
         stream,
@@ -659,6 +702,7 @@ async fn run_session<IO, F, Fut>(
         awaiting_pong: None,
         closing_until: None,
         shutdown_sent: false,
+        lifetime_deadline,
         counter: 0,
     };
 
@@ -670,6 +714,7 @@ async fn run_session<IO, F, Fut>(
             () = ended.cancelled() => Event::Over,
             () = shutdown.requested(), if !pump.shutdown_sent => Event::Shutdown,
             () = sleep_until_opt(pump.closing_until) => Event::Over,
+            () = sleep_until_opt(pump.lifetime_deadline), if pump.closing_until.is_none() => Event::Lifetime,
             () = sleep_until_opt(pump.receive_deadline()) => Event::ReceiverTooSlow,
             room = pump.in_tx.reserve(), if pump.pending.is_some() => match room {
                 Ok(slot) => {
@@ -688,6 +733,7 @@ async fn run_session<IO, F, Fut>(
             Event::Over => ControlFlow::Break(()),
             Event::Handled => ControlFlow::Continue(()),
             Event::Shutdown => pump.on_shutdown().await,
+            Event::Lifetime => pump.on_lifetime_elapsed().await,
             Event::ReceiverTooSlow => pump.on_receiver_too_slow().await,
             Event::Incoming(incoming) => pump.on_incoming(incoming).await,
             Event::Outgoing(outgoing) => pump.on_outgoing(outgoing).await,

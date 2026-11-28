@@ -18,4 +18,10 @@ fi
 for v in HOST PORT USER PASS TO; do
   eval "[ -n \"\${STEELWAKE_EXTERNAL_SMTP_$v:-}\" ]" || { echo "STEELWAKE_EXTERNAL_SMTP_$v is not set" >&2; exit 2; }
 done
-exec cargo test -p steelwake-email --test external_smtp --locked -- --ignored --nocapture
+# Build first with the password out of the environment, so no dependency build script or proc macro ever sees it;
+# only the finished test binary is started with it.
+built=$(env -u STEELWAKE_EXTERNAL_SMTP_PASS cargo test -p steelwake-email --test external_smtp --locked --no-run --message-format=json)
+exe=$(printf '%s\n' "$built" | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+[ -n "$exe" ] && [ -x "$exe" ] || { echo "could not find the built test binary" >&2; exit 1; }
+cd plugins/steelwake-email # where `cargo test` would run it
+exec "$exe" --ignored --nocapture

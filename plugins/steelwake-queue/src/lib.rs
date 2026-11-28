@@ -13,8 +13,26 @@
 //!   ([`cron`]); fire times are enqueued under idempotency keys, so several replicas never duplicate a run.
 //! * [`install`]: starts workers and the scheduler with the app and drains them at shutdown.
 //!
-//! Not provided: exactly-once processing, priorities, per-job timeouts beyond the lease, `LISTEN/NOTIFY` wake-ups (workers
-//! poll), rate limiting, cross-queue transactions, a web UI.
+//! A handler run is bounded by [`WorkerConfig::job_timeout`] (default 15 minutes): lease renewal alone would keep a hung
+//! handler's job claimed forever.
+//!
+//! Things to know when operating it:
+//!
+//! * **Idempotency keys** are unique per queue and compared by key only: a second enqueue with the same key and a
+//!   *different* payload is a duplicate and its payload is discarded. A dead job keeps its key ([`Queue::purge_finished`]
+//!   only removes finished jobs), so enqueueing that key again is a duplicate of the dead job until it is run again with
+//!   [`Queue::requeue_dead`]. The prefix `schedule:` is reserved for the [`Scheduler`] and refused in user keys.
+//! * [`Queue::requeue_dead`] takes a bare job ID and is **not queue-scoped**: expose it only to operators who may touch
+//!   every queue.
+//! * A job whose attempts are used up is dead-lettered by the claim path even if its previous worker is still running:
+//!   a handler whose heartbeat stalled for longer than the lease (a long GC pause, a lost database connection) can have
+//!   a *live* job dead-lettered under it. Its result is then fenced out and discarded.
+//! * The `steelwake_jobs` table is created and queried **unqualified**, so it lives in the first schema of the
+//!   connection's `search_path`. Give the queue role a `search_path` you control (not one that includes a schema other
+//!   roles can create objects in).
+//!
+//! Not provided: exactly-once processing, priorities, `LISTEN/NOTIFY` wake-ups (workers poll), rate limiting,
+//! cross-queue transactions, a web UI.
 
 pub mod cron;
 mod schedule;
@@ -22,7 +40,7 @@ mod store;
 mod worker;
 
 pub use jiff;
-pub use schedule::{MissedPolicy, Schedule, Scheduler};
+pub use schedule::{MAX_CATCH_UP_AGE, MissedPolicy, Schedule, Scheduler};
 pub use store::{DeadLetter, Enqueued, QueueStats, SCHEMA_SQL};
 pub use worker::{DrainReport, Job, JobError, Worker, WorkerConfig, WorkerHandle, backoff_delay};
 
@@ -40,6 +58,9 @@ use crate::store::Store;
 
 const MAX_QUEUE_NAME: usize = 64;
 const MAX_KEY_BYTES: usize = 200;
+/// Idempotency keys the scheduler derives from `schedule:<name>:<fire time>`; users may not choose them (a user key
+/// of that shape would suppress a scheduled run).
+pub(crate) const RESERVED_KEY_PREFIX: &str = "schedule:";
 const MAX_DELAY: Duration = Duration::from_secs(365 * 24 * 3600);
 
 /// Queue-wide limits.
@@ -64,7 +85,8 @@ impl Default for QueueConfig {
 #[derive(Debug, Clone, Default)]
 pub struct EnqueueOptions {
     /// Enqueueing the same key to the same queue twice inserts once. The key is kept until the finished job is purged
-    /// ([`Queue::purge_finished`]); at most 200 bytes without control characters.
+    /// ([`Queue::purge_finished`]); at most 200 bytes without control characters. The prefix `schedule:` is reserved for
+    /// the [`Scheduler`] and refused. Only the key is compared: a duplicate with a different payload is dropped.
     pub idempotency_key: Option<String>,
     /// Do not deliver before this much time has passed (at most one year).
     pub delay: Option<Duration>,
@@ -146,6 +168,25 @@ impl Queue {
         payload: &T,
         options: EnqueueOptions,
     ) -> Result<Enqueued> {
+        if options
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with(RESERVED_KEY_PREFIX))
+        {
+            return Err(AppError::bad_request(
+                "Idempotency keys starting with 'schedule:' are reserved for the scheduler.",
+            ));
+        }
+        self.enqueue_unchecked(queue, payload, options).await
+    }
+
+    /// [`Queue::enqueue`] without the reserved-prefix check (the scheduler's own keys).
+    pub(crate) async fn enqueue_unchecked<T: Serialize>(
+        &self,
+        queue: &str,
+        payload: &T,
+        options: EnqueueOptions,
+    ) -> Result<Enqueued> {
         if !valid_queue_name(queue) {
             return Err(AppError::bad_request(
                 "A queue name is 1-64 characters of a-z, 0-9, '_', '-' and '.'.",
@@ -206,6 +247,9 @@ impl Queue {
     }
 
     /// Puts a dead letter back in the queue with a fresh attempt budget. `false` if it is not a dead letter.
+    ///
+    /// `id` is a bare job ID: this is **not scoped to a queue**, so whoever can call it can requeue a dead job of any
+    /// queue. Check that the job belongs to the queue the caller may manage (see [`Queue::dead_letters`]) first.
     ///
     /// # Errors
     /// The mapped database error.

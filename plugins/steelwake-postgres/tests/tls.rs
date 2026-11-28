@@ -239,14 +239,33 @@ fn tls_settings_are_validated() {
         config.production = true;
         assert!(config.validate().is_err(), "{weak:?}");
     }
-    for strong in [SslMode::VerifyCa, SslMode::VerifyFull] {
-        let mut config = PostgresConfig::new(url).with_ssl_mode(strong);
-        config.production = true;
-        config.validate().unwrap();
-    }
+    let mut full = PostgresConfig::new(url).with_ssl_mode(SslMode::VerifyFull);
+    full.production = true;
+    full.validate().unwrap();
+    full.ssl_root_cert = Some("private-ca.pem".into());
+    full.validate().unwrap();
+    // verify-ca does not check the host name: against the system trust store any host's certificate would pass, so
+    // production needs it together with a private CA, or verify-full.
+    let mut ca_only = PostgresConfig::new(url).with_ssl_mode(SslMode::VerifyCa);
+    ca_only.production = true;
+    let error = ca_only.validate().unwrap_err();
+    assert!(
+        error.issues().iter().any(|i| i.path == "postgres.ssl_mode"),
+        "{:?}",
+        error.issues()
+    );
+    ca_only.ssl_root_cert = Some("private-ca.pem".into());
+    ca_only.validate().unwrap();
     let mut from_url = PostgresConfig::new(format!("{url}?sslmode=verify-ca"));
     from_url.production = true;
+    assert!(from_url.validate().is_err());
+    from_url.ssl_root_cert = Some("private-ca.pem".into());
     from_url.validate().unwrap();
+    // The machine-local exemption is unchanged.
+    let mut local =
+        PostgresConfig::new("postgres://u@127.0.0.1/app").with_ssl_mode(SslMode::VerifyCa);
+    local.production = true;
+    local.validate().unwrap();
 }
 
 #[test]

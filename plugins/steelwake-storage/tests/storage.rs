@@ -1093,6 +1093,64 @@ async fn a_body_that_does_not_match_the_signed_checksum_is_refused() {
 }
 
 #[tokio::test]
+async fn a_signed_download_can_force_attachment_and_the_parameter_cannot_be_stripped() {
+    let server = server();
+    let store = storage(&server);
+    store
+        .put(
+            "uploads/page.html",
+            Bytes::from_static(b"<script>alert(1)</script>"),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let http = reqwest::Client::new();
+    let plain = store
+        .presign_get("uploads/page.html", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(!plain.expose().contains("response-content-disposition"));
+    let signed = store
+        .presign_get_attachment("uploads/page.html", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(signed.method, "GET");
+    assert!(
+        signed
+            .expose()
+            .contains("response-content-disposition=attachment"),
+        "the disposition is part of the URL"
+    );
+    let ok = http.get(signed.expose()).send().await.unwrap();
+    assert_eq!(ok.status().as_u16(), 200);
+    // It is covered by the signature: removing it or changing it to `inline` is refused by the service.
+    let stripped = signed
+        .expose()
+        .replace("response-content-disposition=attachment&", "");
+    assert_ne!(stripped, signed.expose());
+    let inline = signed.expose().replace(
+        "response-content-disposition=attachment",
+        "response-content-disposition=inline",
+    );
+    for url in [stripped, inline] {
+        assert!(
+            matches!(
+                http.get(&url).send().await.unwrap().status().as_u16(),
+                400 | 401 | 403
+            ),
+            "{url}"
+        );
+    }
+    // The same bounds as every signed URL.
+    assert!(
+        store
+            .presign_get_attachment("uploads/page.html", Duration::ZERO)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn signed_urls_are_not_printable_by_accident() {
     let server = server();
     let store = storage(&server);

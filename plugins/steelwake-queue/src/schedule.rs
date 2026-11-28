@@ -16,6 +16,14 @@ use crate::{EnqueueOptions, Queue, valid_queue_name};
 /// Most fire times one `tick` enqueues per schedule; a longer gap (a long outage) is cut off at this many and logged.
 const MAX_FIRES_PER_TICK: usize = 1000;
 
+/// Longest `max_age` a [`MissedPolicy::CatchUpLatest`] may look back (7 days). A longer look-back only makes the startup walk
+/// slower: the schedule exists to catch up after a restart, not to replay history.
+pub const MAX_CATCH_UP_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Most fire times the catch-up walk at startup steps through per schedule (a per-minute schedule over
+/// [`MAX_CATCH_UP_AGE`] needs 10 080). Past it the catch-up is skipped and logged rather than blocking startup.
+const MAX_CATCH_UP_STEPS: usize = 20_000;
+
 /// What to do about fire times that passed while the scheduler was not running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MissedPolicy {
@@ -24,7 +32,7 @@ pub enum MissedPolicy {
     Skip,
     /// Enqueue the **latest** missed fire time of each schedule if it is at most `max_age` old (once, not every missed one).
     CatchUpLatest {
-        /// How far back a missed fire time is still worth running.
+        /// How far back a missed fire time is still worth running (at most [`MAX_CATCH_UP_AGE`], 7 days).
         max_age: Duration,
     },
 }
@@ -91,6 +99,17 @@ impl Schedule {
                 ));
             }
             return Err(error);
+        }
+        if let MissedPolicy::CatchUpLatest { max_age } = self.missed {
+            if max_age > MAX_CATCH_UP_AGE {
+                return Err(
+                    invalid("The schedule is invalid.").with_issue(FieldIssue::new(
+                        "schedule.missed.max_age",
+                        "range",
+                        "must be at most 7 days",
+                    )),
+                );
+            }
         }
         Ok((CronExpr::parse(&self.cron)?, zone(&self.timezone)?))
     }
@@ -173,7 +192,7 @@ impl Scheduler {
         options.max_attempts = compiled.schedule.max_attempts;
         let outcome = self
             .queue
-            .enqueue(
+            .enqueue_unchecked(
                 &compiled.schedule.queue,
                 &compiled.schedule.payload,
                 options,
@@ -197,15 +216,16 @@ impl Scheduler {
                         )
                         .unwrap_or(last);
                     // Only the latest missed fire time: walk forward and keep the last one before now.
-                    let mut cursor = since;
-                    let mut latest = None;
-                    while let Some(next) = compiled.expr.next_after(cursor, &compiled.zone) {
-                        if next > last {
-                            break;
-                        }
-                        latest = Some(next);
-                        cursor = next;
-                    }
+                    let Some(latest) = latest_fire(
+                        &compiled.expr,
+                        &compiled.zone,
+                        since,
+                        last,
+                        MAX_CATCH_UP_STEPS,
+                    ) else {
+                        tracing::warn!(schedule = %compiled.schedule.name, "too many fire times to walk at startup; catch-up skipped");
+                        continue;
+                    };
                     if let Some(at) = latest {
                         if let Err(error) = scheduler.fire(compiled, at).await {
                             tracing::warn!(schedule = %compiled.schedule.name, code = error.code(), "catching up a missed fire time failed");
@@ -232,5 +252,75 @@ impl Scheduler {
     }
 }
 
+/// The latest fire time `t` with `since < t <= until`, walking forward from `since`. `None` (outer) when more than
+/// `max_steps` fire times lie in the window; `Some(None)` when there is none.
+fn latest_fire(
+    expr: &CronExpr,
+    zone: &TimeZone,
+    since: Timestamp,
+    until: Timestamp,
+    max_steps: usize,
+) -> Option<Option<Timestamp>> {
+    let mut cursor = since;
+    let mut latest = None;
+    let mut steps = 0;
+    while let Some(next) = expr.next_after(cursor, zone) {
+        if next > until {
+            break;
+        }
+        steps += 1;
+        if steps > max_steps {
+            return None;
+        }
+        latest = Some(next);
+        cursor = next;
+    }
+    Some(latest)
+}
+
 #[allow(dead_code)]
 fn _assert_error_type(_: AppError) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catch_up_walk_is_bounded_and_finds_the_latest_fire() {
+        let expr = CronExpr::parse("* * * * *").unwrap();
+        let zone = zone("UTC").unwrap();
+        let until: Timestamp = "2026-01-02T00:00:30Z".parse().unwrap();
+        let since: Timestamp = "2026-01-01T23:50:00Z".parse().unwrap();
+        // Ten whole minutes lie in the window (23:51 .. 00:00).
+        assert_eq!(
+            latest_fire(&expr, &zone, since, until, 10),
+            Some(Some("2026-01-02T00:00:00Z".parse().unwrap()))
+        );
+        assert_eq!(latest_fire(&expr, &zone, since, until, 9), None);
+        assert_eq!(
+            latest_fire(&expr, &zone, until, until, 10),
+            Some(None),
+            "an empty window"
+        );
+    }
+
+    #[test]
+    fn a_catch_up_look_back_beyond_seven_days_is_a_configuration_error() {
+        let with = |max_age: Duration| {
+            let mut schedule = Schedule::new("s", "* * * * *", "UTC", "q");
+            schedule.missed = MissedPolicy::CatchUpLatest { max_age };
+            schedule.validate().map(|_| ())
+        };
+        assert!(with(MAX_CATCH_UP_AGE).is_ok());
+        assert!(with(Duration::ZERO).is_ok());
+        let error = with(MAX_CATCH_UP_AGE + Duration::from_secs(1)).unwrap_err();
+        assert_eq!(error.code(), "SWK-E004");
+        assert!(
+            error
+                .issues()
+                .iter()
+                .any(|i| i.path == "schedule.missed.max_age")
+        );
+        assert!(with(Duration::MAX).is_err());
+    }
+}

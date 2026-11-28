@@ -2,6 +2,9 @@
 //! its own temporary directory, killed when [`TestRedis`] is dropped. It never reads or writes anything
 //! outside that directory and never uses a configured URL.
 //!
+//! **Test machines only.** It has no password: any local user (or any process in a shared container or CI runner)
+//! that finds the port can read and write everything in it. Do not run it on a shared host.
+//!
 //! Needs the `redis-server` binary: in `STEELWAKE_REDIS_BIN`, on `PATH`, or in a common install location.
 //! If it is missing, [`TestRedis::start`] returns an error naming what it looked for; tests must fail on it, not skip.
 

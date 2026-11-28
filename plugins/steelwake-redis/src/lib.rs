@@ -8,7 +8,13 @@
 //!   [`Redis::dedicated`] opens a separate connection for `BLPOP`/pub-sub.
 //! * [`install`]: registers the handle as a provider and releases the connection on shutdown.
 //!
-//! TLS (`rediss://`) is not enabled yet (see ADR 0014): use it on trusted networks or through a local proxy.
+//! TLS (`rediss://`, rustls with `ring`) is supported: the server certificate and host name are always verified,
+//! with an optional CA bundle and client identity (see [`RedisConfig`]). A URL that carries a password over plain
+//! `redis://` to a host that is not loopback is refused unless [`RedisConfig::allow_plaintext`] is set.
+//!
+//! **`fail_open` is for pure caches.** A failed `delete` is reported as success, so cached authorisation data
+//! (roles, sessions, revocations) would outlive its invalidation: use `fail_closed` for it or
+//! [`Redis::delete_strict`] / [`Redis::set_strict`], which always return the error.
 
 mod client;
 mod config;

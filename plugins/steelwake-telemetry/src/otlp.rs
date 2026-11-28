@@ -50,7 +50,8 @@ pub struct OtlpConfig {
     /// Bound for one export attempt, connection included (10 ms – 60 s).
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
-    /// Sent as `Authorization: Bearer …`. Redacted in `Debug`.
+    /// Sent as `Authorization: Bearer …`. Redacted in `Debug`. Only allowed with an `https://` endpoint, or `http://` to
+    /// a loopback host: a token over plain HTTP to another machine is rejected by validation.
     #[serde(default)]
     pub bearer_token: Option<Secret<String>>,
     /// PEM CA bundle that signs the collector's certificate (`https://` only); default: the system trust store.
@@ -67,6 +68,20 @@ impl OtlpConfig {
             timeout_ms: default_timeout_ms(),
             bearer_token: None,
             ca_file: None,
+        }
+    }
+
+    /// Whether credentials may travel to the endpoint: `https://`, or `http://` to a loopback host (`localhost`,
+    /// `127.0.0.0/8`, `::1`) where nothing crosses a network. An endpoint that does not parse says no (validation
+    /// reports it separately).
+    fn endpoint_is_private_channel(&self) -> bool {
+        let Ok(uri) = self.endpoint.expose().parse::<http::Uri>() else {
+            return false;
+        };
+        match uri.scheme_str() {
+            Some("https") => true,
+            Some("http") => uri.host().is_some_and(is_loopback_host),
+            _ => false,
         }
     }
 
@@ -93,6 +108,12 @@ impl OtlpConfig {
         }) {
             bad("otlp.bearer_token", "must be a non-empty printable token");
         }
+        if self.bearer_token.is_some() && !self.endpoint_is_private_channel() {
+            bad(
+                "otlp.bearer_token",
+                "would be sent in cleartext: use an https:// endpoint (plain http:// is only allowed to a loopback host)",
+            );
+        }
         if self.ca_file.as_deref().is_some_and(str::is_empty) {
             bad("otlp.ca_file", "must not be empty");
         }
@@ -100,6 +121,18 @@ impl OtlpConfig {
             bad("otlp.ca_file", "is only used with an https:// endpoint");
         }
     }
+}
+
+/// `localhost` or a loopback IP literal (`uri.host()` keeps the brackets of an IPv6 literal).
+fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// Export counters.

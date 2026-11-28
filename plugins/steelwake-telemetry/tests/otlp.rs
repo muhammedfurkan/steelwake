@@ -636,3 +636,46 @@ fn otlp_settings_are_validated_without_echoing_them() {
         "{debug}"
     );
 }
+
+#[test]
+fn a_bearer_token_is_never_sent_over_plain_http_to_another_host() {
+    let with_token = |endpoint: &str| {
+        let mut otlp = OtlpConfig::new(endpoint);
+        otlp.bearer_token = Some(Secret::new("SECRETPW-token".into()));
+        let config = TelemetryConfig {
+            otlp: Some(otlp),
+            ..TelemetryConfig::default()
+        };
+        Telemetry::new(config)
+    };
+    for refused in [
+        "http://collector.internal:4318",
+        "http://10.0.0.5:4318",
+        "http://localhost.example.com:4318",
+        "http://[2001:db8::1]:4318",
+    ] {
+        let error = with_token(refused).unwrap_err();
+        assert!(
+            error
+                .issues()
+                .iter()
+                .any(|i| i.path == "telemetry.otlp.bearer_token"),
+            "{refused}: {:?}",
+            error.issues()
+        );
+        let text = format!("{error:?}");
+        assert!(
+            !text.contains("SECRETPW") && !text.contains("collector.internal"),
+            "{refused}"
+        );
+    }
+    for allowed in [
+        "https://collector.example.com",
+        "http://localhost:4318",
+        "http://127.0.0.1:4318",
+        "http://127.0.0.2:4318",
+        "http://[::1]:4318",
+    ] {
+        assert!(with_token(allowed).is_ok(), "{allowed}");
+    }
+}
