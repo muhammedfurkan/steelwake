@@ -2,9 +2,9 @@
 
 Durum sözcükleri: **verified** (doğrulandı) = çalıştırılmış otomatik testlerle denendi (bkz. `docs/verification-status.md`); **partly** (kısmen) = bazı
 yollar doğrulandı, eksik açıkça belirtildi; **not provided** (sağlanmıyor). "Neyle doğrulandı" sütunu, testlerin konuştuğu gerçek şeyi belirtir. Her şey
-**macOS'ta (Apple M2 Pro, arm64) ve test kapısı (gate) için bir Linux aarch64 Docker VM'inde, yalnızca loopback üzerinden** çalıştırıldı; `.github/` içindeki CI iş akışları GitHub'da
-**hiç çalışmadı** ve Windows hiç çalıştırılmadı. MSRV 1.85, `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` ile denetlenir (CLI, MSRV
-job'ından hariçtir). Buradaki hiçbir şey yayımlanmadı veya sürüm olarak çıkarılmadı.
+**macOS'ta (Apple M2 Pro, arm64) ve test kapısı (gate) için bir Linux aarch64 Docker VM'inde, yalnızca loopback üzerinden** çalıştırıldı; `.github/` içindeki CI iş akışları GitHub'da çalışır (Linux, macOS ve Windows; Windows işi yalnızca dış servis
+gerektirmeyen crate'leri kapsar) ve Windows yerelde hiç çalıştırılmadı. MSRV 1.85, `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` ile denetlenir (CLI, MSRV
+job'ından hariçtir). 0.1.0 sürümü crates.io'da yayımlandı ve `v0.1.0` olarak etiketlendi.
 
 ## Çekirdek (`steelwake`, `steelwake-core`)
 | Yetenek | Durum | Neyle doğrulandı / notlar |
@@ -51,5 +51,5 @@ job'ından hariçtir). Buradaki hiçbir şey yayımlanmadı veya sürüm olarak 
 | macOS arm64, Rust 1.99.1 | verified (yukarıdaki her şey) |
 | MSRV 1.85 | yalnızca kütüphane kontrolü (`--lib`, CLI hariç) |
 | Linux aarch64 (Docker) | tüm gate adımları PASS, 534 test geçti (MCP sandbox'ındaki bir process-group kill hatası düzeltildikten sonra) |
-| Windows | **not run** (bir Windows CI job'ı var, hiç çalıştırılmadı). Yapısı gereği bilinen eksik: MCP `--allow-exec` sandbox'ı tüm process group'u yalnızca Unix'te öldürür (`#[cfg(unix)]`); Windows'ta iptal edilen veya zaman aşımına uğrayan bir komut `cargo`'yu öldürür ama başlattığı test binary'sini mutlaka öldürmez |
+| Windows | **yalnızca CI** (bir Windows CI job'ı dış servis gerektirmeyen crate'leri çalıştırır; yerelde hiç çalıştırılmadı). Yapısı gereği bilinen eksik: MCP `--allow-exec` sandbox'ı tüm process group'u yalnızca Unix'te öldürür (`#[cfg(unix)]`); Windows'ta iptal edilen veya zaman aşımına uğrayan bir komut `cargo`'yu öldürür ama başlattığı test binary'sini mutlaka öldürmez |
 | Minimal feature build'leri | verified (`cargo test -p steelwake --no-default-features`, minimal çekirdek) |

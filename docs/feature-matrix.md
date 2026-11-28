@@ -2,9 +2,9 @@
 
 Status words: **verified** = exercised by automated tests that were run (see `docs/verification-status.md`); **partly** = some
 paths verified, the gap is named; **not provided**. "Verified against" names the real thing the tests talked to. Everything was
-run on **macOS (Apple M2 Pro, arm64) and, for the test gate, a Linux aarch64 Docker VM, over loopback only**; the CI workflows in `.github/` **have never
-run on GitHub** and Windows was never run. MSRV 1.85 is checked with `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` (the CLI is excluded
-from the MSRV job). Nothing here is published or released.
+run on **macOS (Apple M2 Pro, arm64) and, for the test gate, a Linux aarch64 Docker VM, over loopback only**; the CI workflows in `.github/` run on GitHub (Linux, macOS and Windows; the Windows job
+covers only the crates that need no external service) and Windows was never run locally. MSRV 1.85 is checked with `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` (the CLI is excluded
+from the MSRV job). Version 0.1.0 is published on crates.io and tagged `v0.1.0`.
 
 ## Core (`steelwake`, `steelwake-core`)
 | Capability | Status | Verified against / notes |
@@ -51,5 +51,5 @@ from the MSRV job). Nothing here is published or released.
 | macOS arm64, Rust 1.99.1 | verified (everything above) |
 | MSRV 1.85 | library check only (`--lib`, CLI excluded) |
 | Linux aarch64 (Docker) | all gate steps PASS, 534 tests passed (after fixing a process-group kill defect in the MCP sandbox) |
-| Windows | **not run** (a Windows CI job exists, never executed). Known gap by construction: the MCP `--allow-exec` sandbox kills the whole process group only on Unix (`#[cfg(unix)]`); on Windows a cancelled or timed-out command kills `cargo` but not necessarily the test binary it started |
+| Windows | **CI only** (a Windows CI job runs the crates that need no external service; never run locally). Known gap by construction: the MCP `--allow-exec` sandbox kills the whole process group only on Unix (`#[cfg(unix)]`); on Windows a cancelled or timed-out command kills `cargo` but not necessarily the test binary it started |
 | Minimal-feature builds | verified (`cargo test -p steelwake --no-default-features`, core minimal) |
