@@ -73,7 +73,8 @@ hyper-util = { workspace = true, optional = true, features = ["tokio", "server",
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "net", "io-util"] }
 tower = { workspace = true, features = ["util", "limit", "timeout", "load-shed"] }
-steelwake-testing = { workspace = true, features = ["server"] }
+# Path only (no version): steelwake-testing depends on this crate, and a versioned dev-dependency would be a publish cycle.
+steelwake-testing = { path = "../steelwake-testing", default-features = false, features = ["server"] }
 proptest.workspace = true
 trybuild = "1"
 
