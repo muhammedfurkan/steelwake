@@ -22,6 +22,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
   (RustFS, SeaweedFS, Garage), OpenID Connect against Dex, and an SMTP check against a real provider (`scripts/external-*.sh`).
 
 ### Fixed
+* Core, from the independent security review: streamed request bodies (larger than 32 KiB, or chunked) have an idle timeout (`body_read_timeout`, default 10 s, `408` `SWK-E106`) so a stalled upload no longer holds an
+  in-flight slot until `handler_deadline`; HTTP/2 connections have a first-request deadline, an idle timeout and a maximum age (`http2_first_stream_timeout`, `http2_idle_timeout`, `http2_max_connection_age`; graceful `GOAWAY`);
+  wildcard captures reject `.` and `..` segments, encoded or not (`SWK-E101`, ADR 0003); configuration rejects timeouts above 24 hours and connection or in-flight limits above `Semaphore::MAX_PERMITS` instead of panicking at
+  startup or per connection; `Debug` output of requests, responses and errors prints `<redacted>` for `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` values and no longer prints raw head bytes;
+  the `write_stall_timeout` documentation no longer suggests a throughput floor.
 * MCP sandbox (`--allow-exec`): the process-group kill used `kill -KILL -<pgid>`, which procps-ng `kill` on Linux mis-parses for
   four-digit group ids and then signals every process of the user. It is now `kill -s KILL -- -<pgid>`, with a regression test.
 
