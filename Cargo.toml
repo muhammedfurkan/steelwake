@@ -57,7 +57,7 @@ jsonschema = { version = "0.63", default-features = false }
 # No `use_pem`: it pulls simple_asn1 -> time (RUSTSEC-2026-0009 fix needs a newer rustc than our MSRV). See ADR 0015.
 jsonwebtoken = { version = "9.3", default-features = false }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash", "std", "rand"] }
-base64 = "0.22"
+base64 = "0.23"
 getrandom = { version = "0.3", features = ["std"] }
 redis = { version = "1.2", default-features = false }
 regex-lite = "0.1.9"
