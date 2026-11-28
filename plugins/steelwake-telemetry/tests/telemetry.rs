@@ -32,6 +32,7 @@ fn telemetry(tweak: impl FnOnce(&mut TelemetryConfig)) -> Telemetry {
     let _ = capture();
     let mut config = TelemetryConfig::default();
     config.readiness_check_timeout_ms = 300;
+    config.readiness_cache_ms = 0; // most tests flip a dependency and expect the very next probe to notice
     tweak(&mut config);
     Telemetry::new(config).unwrap()
 }
@@ -803,6 +804,10 @@ fn configuration_is_validated_without_echoing_secrets() {
             "telemetry.readiness_check_timeout_ms",
             Box::new(|c| c.readiness_check_timeout_ms = 1),
         ),
+        (
+            "telemetry.readiness_cache_ms",
+            Box::new(|c| c.readiness_cache_ms = 60_001),
+        ),
     ];
     for (path, tweak) in cases {
         let mut config = TelemetryConfig::default();
@@ -855,4 +860,90 @@ async fn an_installed_handle_is_available_to_handlers_for_custom_metrics() {
             .counter("app_jobs_total", &[("kind", "email")]),
         Some(2)
     );
+}
+
+/// A check that counts its runs and takes a moment, so concurrent probes overlap with it.
+fn counting_check(telemetry: &Telemetry, runs: &Arc<std::sync::atomic::AtomicUsize>) {
+    let runs = Arc::clone(runs);
+    telemetry
+        .readiness_check("db", move || {
+            let runs = Arc::clone(&runs);
+            async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok::<(), std::convert::Infallible>(())
+            }
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_readyz_flood_runs_each_check_once_not_once_per_request() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let telemetry = telemetry(|c| c.readiness_cache_ms = 400);
+    counting_check(&telemetry, &runs);
+    let client = client(app(&telemetry)).await;
+
+    // 20 probes at once share one evaluation.
+    let probes: Vec<_> = (0..20).map(|_| client.get("/readyz").send()).collect();
+    for response in futures_util::future::join_all(probes).await {
+        assert_eq!(response.unwrap().status().as_u16(), 200);
+    }
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Within the TTL the result is reused...
+    assert_eq!(
+        client
+            .get("/readyz")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // ...and after it the checks run again.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        client
+            .get("/readyz")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_zero_cache_still_shares_concurrent_evaluations_but_nothing_else() {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let telemetry = telemetry(|c| c.readiness_cache_ms = 0);
+    counting_check(&telemetry, &runs);
+    let client = client(app(&telemetry)).await;
+
+    let probes: Vec<_> = (0..10).map(|_| client.get("/readyz").send()).collect();
+    futures_util::future::join_all(probes).await;
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    client.get("/readyz").send().await.unwrap();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_check_registered_later_is_in_the_next_report_even_within_the_ttl() {
+    let telemetry = telemetry(|c| c.readiness_cache_ms = 60_000);
+    telemetry
+        .readiness_check("first", || async { Ok::<(), std::convert::Infallible>(()) })
+        .unwrap();
+    assert_eq!(telemetry.evaluate(false).await.checks.len(), 1);
+    telemetry
+        .readiness_check("second", || async { Err::<(), _>("down") })
+        .unwrap();
+    let report = telemetry.evaluate(false).await;
+    assert_eq!(report.checks.len(), 2);
+    assert!(!report.ready);
 }

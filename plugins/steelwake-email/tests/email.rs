@@ -371,6 +371,31 @@ fn configuration_is_validated_and_secrets_are_redacted() {
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
+async fn header_injection_through_an_attachment_name_or_content_type_is_refused() {
+    let sink = sink();
+    let mailer = mailer(&sink);
+    let base = || Email::new("attachment").to("a@example.test").text("b");
+    for (filename, content_type) in [
+        ("a.txt", "text/plain\r\nBcc: x@y.z"),
+        ("a.txt", "text/plain\nBcc: x@y.z"),
+        ("a.txt", "text/plain; name=\"a\"\r\nBcc: x@y.z"),
+        ("a.txt", "text/plain\0"),
+        ("a\r\nBcc: x@y.z", "text/plain"),
+        ("a.txt\nBcc: x@y.z", "text/plain"),
+    ] {
+        let result = mailer
+            .send(&base().attach(filename, content_type, b"x".to_vec()))
+            .await;
+        assert_eq!(
+            result.unwrap_err().status().as_u16(),
+            400,
+            "{filename:?} / {content_type:?}"
+        );
+    }
+    assert_eq!(count(&sink).await, 0, "nothing reached the server");
+}
+
+#[tokio::test]
 async fn a_full_message_arrives_intact() {
     let sink = sink();
     let mailer = mailer(&sink);

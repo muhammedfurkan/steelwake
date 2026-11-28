@@ -29,7 +29,14 @@ const CLEAR_MAX_ROUNDS: usize = 100_000;
 /// * Every operation is bounded by `operation_timeout_ms`, including the wait for a reconnect.
 /// * [`FailurePolicy`] decides what a failure means for `get`/`set`/`delete`/`get_or_set`:
 ///   fail-open treats the cache as absent, fail-closed returns `503`/`504`.
-///   `ping`, `clear_namespace` and `dedicated` always return their errors.
+///   `ping`, `clear_namespace`, `dedicated` and the `*_strict` writes (`set_strict`, `set_bytes_strict`,
+///   `delete_strict`) always return their errors.
+/// * **Fail-open is wrong for cached authorisation data** (roles, permissions, sessions, revocation lists): a delete
+///   that fails is reported as success and the stale grant survives until its TTL. Use fail-closed for such a
+///   handle, or invalidate with `delete_strict`.
+/// * The namespace is a naming convenience, not a security boundary: [`Redis::dedicated`] gives raw access to the
+///   whole server, and anything that can reach Redis can read every namespace. Use separate Redis users/instances
+///   for data that must be isolated.
 #[derive(Debug)]
 pub struct Redis {
     manager: RwLock<Option<ConnectionManager>>,
@@ -244,16 +251,28 @@ impl Redis {
 
     /// Applies the failure policy: `Ok(fallback)` when fail-open, the mapped error when fail-closed.
     fn apply_policy<T>(&self, op: &'static str, failure: Failure, fallback: T) -> Result<T> {
+        self.settle(op, failure, fallback, false)
+    }
+
+    /// Like [`Redis::apply_policy`], with `strict` forcing the error whatever the policy says.
+    fn settle<T>(
+        &self,
+        op: &'static str,
+        failure: Failure,
+        fallback: T,
+        strict: bool,
+    ) -> Result<T> {
         tracing::warn!(
             target: "steelwake_redis",
             op,
             kind = failure.describe(),
             policy = ?self.policy,
+            strict,
             "redis operation failed"
         );
         match self.policy {
-            FailurePolicy::FailOpen => Ok(fallback),
-            FailurePolicy::FailClosed => Err(failure.into_error()),
+            FailurePolicy::FailOpen if !strict => Ok(fallback),
+            FailurePolicy::FailOpen | FailurePolicy::FailClosed => Err(failure.into_error()),
         }
     }
 
@@ -282,6 +301,27 @@ impl Redis {
     /// # Errors
     /// Invalid key, TTL or oversized value (`400`); with fail-closed, `503`/`504` when Redis fails.
     pub async fn set_bytes(&self, key: &str, value: &[u8], ttl: Duration) -> Result<()> {
+        self.store_bytes("set", key, value, ttl, false).await
+    }
+
+    /// [`Redis::set_bytes`] that reports a Redis failure **whatever the failure policy** (`503`/`504`).
+    ///
+    /// Use it when a skipped write is a correctness problem rather than a cache miss.
+    ///
+    /// # Errors
+    /// Invalid key, TTL or oversized value (`400`); `503`/`504` when Redis fails, even under fail-open.
+    pub async fn set_bytes_strict(&self, key: &str, value: &[u8], ttl: Duration) -> Result<()> {
+        self.store_bytes("set_strict", key, value, ttl, true).await
+    }
+
+    async fn store_bytes(
+        &self,
+        op: &'static str,
+        key: &str,
+        value: &[u8],
+        ttl: Duration,
+        strict: bool,
+    ) -> Result<()> {
         let key = self.full_key(key)?;
         let ms = Self::ttl_ms(ttl)?;
         if value.len() > self.max_value_bytes {
@@ -302,7 +342,7 @@ impl Redis {
             .await;
         match result {
             Ok(()) => Ok(()),
-            Err(failure) => self.apply_policy("set", failure, ()),
+            Err(failure) => self.settle(op, failure, (), strict),
         }
     }
 
@@ -333,6 +373,20 @@ impl Redis {
         self.set_bytes(key, &bytes, ttl).await
     }
 
+    /// [`Redis::set`] that reports a Redis failure whatever the failure policy (see [`Redis::set_bytes_strict`]).
+    ///
+    /// # Errors
+    /// As [`Redis::set_bytes_strict`]; a value that cannot be serialised is `500`.
+    pub async fn set_strict<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+        ttl: Duration,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(value).map_err(AppError::internal)?;
+        self.set_bytes_strict(key, &bytes, ttl).await
+    }
+
     /// [`Redis::set`] with the configured `default_ttl_ms`.
     ///
     /// # Errors
@@ -343,9 +397,26 @@ impl Redis {
 
     /// Removes a key; returns whether it existed (always `false` when a fail-open failure skipped it).
     ///
+    /// **Under fail-open a failed delete is reported as success** (`Ok(false)`), so the entry may stay in the cache
+    /// until its TTL. That is fine for a pure cache and wrong for authorisation data (roles, sessions, revocations):
+    /// invalidate those with [`Redis::delete_strict`].
+    ///
     /// # Errors
     /// Invalid key; with fail-closed, `503`/`504` when Redis fails.
     pub async fn delete(&self, key: &str) -> Result<bool> {
+        self.remove("delete", key, false).await
+    }
+
+    /// [`Redis::delete`] that reports a Redis failure **whatever the failure policy** (`503`/`504`), so a caller
+    /// invalidating cached authorisation data knows when the invalidation did not happen.
+    ///
+    /// # Errors
+    /// Invalid key; `503`/`504` when Redis fails, even under fail-open.
+    pub async fn delete_strict(&self, key: &str) -> Result<bool> {
+        self.remove("delete_strict", key, true).await
+    }
+
+    async fn remove(&self, op: &'static str, key: &str, strict: bool) -> Result<bool> {
         let key = self.full_key(key)?;
         let result = self
             .call(|mut conn| async move {
@@ -357,7 +428,7 @@ impl Redis {
             .await;
         match result {
             Ok(count) => Ok(count > 0),
-            Err(failure) => self.apply_policy("delete", failure, false),
+            Err(failure) => self.settle(op, failure, false, strict),
         }
     }
 

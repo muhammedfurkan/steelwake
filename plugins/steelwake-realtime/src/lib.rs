@@ -1,11 +1,16 @@
 //! Bounded WebSocket and Server-Sent Events for Steelwake.
 //!
 //! * [`Realtime`] (installed with [`install`]) owns the limits: one **connection cap** shared by WebSocket sessions
-//!   and SSE streams (a request over the cap is `503` with `Retry-After`), and the per-protocol settings.
+//!   and SSE streams (a request over the cap is `503` with `Retry-After`), a **per-peer cap**
+//!   (`max_per_peer`, default 16, keyed by the TCP peer IP: over it is `429`) and the per-protocol settings.
 //! * [`Realtime::upgrade`] validates an RFC 6455 upgrade (method, headers, key, version → `426`), applies the **origin
 //!   policy** and negotiates a sub-protocol; [`WebSocketUpgrade::on_upgrade`] returns the `101` and runs your handler on
 //!   the server's tracked task set. Authentication belongs in a `steelwake-auth` hook on the route: it runs before the
-//!   handler, so an unauthenticated upgrade is `401`/`403` and never reaches the `101`.
+//!   handler, so an unauthenticated upgrade is `401`/`403` and never reaches the `101`. **Every route that calls
+//!   [`Realtime::upgrade`] or [`Realtime::sse`] needs such a hook**: the connection caps are shared and the per-peer cap
+//!   is by IP address, so an anonymous route lets one client (or many) hold slots that real users need.
+//!   Behind a reverse proxy the TCP peer is the proxy, so every client shares one `max_per_peer` budget: raise it or
+//!   set it to `0` there and enforce per-user limits in the application.
 //! * A [`WebSocket`] session is **bounded** everywhere: messages and frames are size-limited (`1009`/`1007`), the
 //!   send and receive queues are bounded, a peer that does not drain its socket is dropped after `send_timeout_ms`
 //!   ([`SendError::SlowConsumer`]), a peer that stops answering pings is dropped after `pong_timeout_ms`, and your handler
@@ -14,6 +19,14 @@
 //!   comment lines, a client that does not read is dropped like above, and `closed()` tells the producer the client is gone.
 //! * Both integrate with graceful shutdown ([`steelwake_core::Shutdown`]): WebSocket peers get a `1001 Going Away` close frame,
 //!   SSE streams end cleanly, and the server waits for them (up to `shutdown_deadline`).
+//!
+//! **Memory per session** (default settings): the library read buffer is a fixed 8 KiB (its own default is 128 KiB), the
+//! two queues are empty until used, and a message being received can grow to `max_message_bytes` (1 MiB). A typical idle
+//! session therefore costs roughly 10-20 KiB of user-space memory (an estimate from the buffer sizes, not a measurement;
+//! kernel socket buffers come on top); the bounded worst case is about
+//! `(recv_queue + 1) x max_message_bytes` inbound plus `send_queue` messages outbound, so size `max_connections`,
+//! `max_message_bytes` and the queue lengths together (1000 sessions at the worst case would be about 33 GiB, which is
+//! why a per-peer cap, authentication before the upgrade and a smaller `max_message_bytes` matter).
 //!
 //! Not provided: WebSocket over HTTP/2 (RFC 8441), per-message compression, resumable streams or any delivery
 //! guarantee (SSE event ids are for the client to echo back in `Last-Event-ID`; replay is up to the application),
@@ -25,7 +38,9 @@ mod ws;
 pub use sse::{Event, SseError, SseSender, last_event_id};
 pub use ws::{Message, SendError, WebSocket, WebSocketUpgrade};
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -56,10 +71,12 @@ pub struct WebSocketConfig {
     /// Largest accepted frame in bytes (1 – `max_message_bytes`). Default 64 KiB.
     #[serde(default = "default_max_frame")]
     pub max_frame_bytes: usize,
-    /// Messages queued towards the peer (1 – 4096). Default 32.
+    /// Messages queued towards the peer (1 – 4096). Default 32. The queue is bounded by **count, not bytes**: it can
+    /// hold `send_queue` messages of whatever size the handler sends, so cap what a handler may send.
     #[serde(default = "default_queue")]
     pub send_queue: usize,
-    /// Messages queued towards the handler (1 – 4096). Default 32.
+    /// Messages queued towards the handler (1 – 4096). Default 32. Bounded by count: the worst case is `recv_queue` messages
+    /// of `max_message_bytes` each (plus one being assembled), per session.
     #[serde(default = "default_queue")]
     pub recv_queue: usize,
     /// How long a send may wait for queue space or socket progress before the peer is a slow consumer and is dropped.
@@ -74,6 +91,10 @@ pub struct WebSocketConfig {
     /// How long a close handshake may take. Default 2 s.
     #[serde(default = "default_close_timeout")]
     pub close_timeout_ms: u64,
+    /// Longest a session may live (1 s – 24 h), after which the server closes it with `1001` and the client reconnects
+    /// (and is authenticated again). Default 1 hour; `None` = unlimited.
+    #[serde(default = "default_ws_lifetime")]
+    pub max_lifetime_ms: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -100,6 +121,12 @@ fn default_pong_timeout() -> u64 {
 fn default_close_timeout() -> u64 {
     2_000
 }
+fn default_ws_lifetime() -> Option<u64> {
+    Some(3_600_000)
+}
+fn default_max_per_peer() -> usize {
+    16
+}
 
 impl Default for WebSocketConfig {
     fn default() -> Self {
@@ -115,6 +142,7 @@ impl Default for WebSocketConfig {
             heartbeat_interval_ms: default_heartbeat(),
             pong_timeout_ms: default_pong_timeout(),
             close_timeout_ms: default_close_timeout(),
+            max_lifetime_ms: default_ws_lifetime(),
         }
     }
 }
@@ -176,6 +204,11 @@ pub struct RealtimeConfig {
     /// Live WebSocket sessions plus SSE streams allowed at once (1 – 100 000). Default 1000.
     #[serde(default = "default_connections_field")]
     pub max_connections: usize,
+    /// Live WebSocket sessions plus SSE streams one peer IP may hold at once (0 – 100 000; IPv6 peers are counted per
+    /// `/64`). Over it is `429` with `Retry-After`. Default 16; `0` = no per-peer cap. The peer is the TCP peer, so
+    /// behind a reverse proxy it is the proxy: raise this or set `0` there.
+    #[serde(default = "default_max_per_peer")]
+    pub max_per_peer: usize,
     /// WebSocket settings.
     #[serde(default)]
     pub websocket: WebSocketConfig,
@@ -192,6 +225,7 @@ impl Default for RealtimeConfig {
     fn default() -> Self {
         Self {
             max_connections: default_max_connections(),
+            max_per_peer: default_max_per_peer(),
             websocket: WebSocketConfig::default(),
             sse: SseConfig::default(),
         }
@@ -235,6 +269,18 @@ impl RealtimeConfig {
         let sse = &self.sse;
         if !(1..=100_000).contains(&self.max_connections) {
             bad("max_connections", "must be between 1 and 100000");
+        }
+        if self.max_per_peer > 100_000 {
+            bad("max_per_peer", "must be between 0 (unlimited) and 100000");
+        }
+        if ws
+            .max_lifetime_ms
+            .is_some_and(|l| !(1_000..=86_400_000).contains(&l))
+        {
+            bad(
+                "websocket.max_lifetime_ms",
+                "must be between 1 second and 24 hours",
+            );
         }
         if ws.allowed_origins.iter().any(|o| !valid_origin(o)) {
             bad(
@@ -320,6 +366,68 @@ pub struct Realtime {
     pub(crate) sse: sse::SseSettings,
     permits: Arc<Semaphore>,
     max_connections: usize,
+    peers: Arc<PeerLimiter>,
+}
+
+/// Connections per peer. IPv4-mapped IPv6 addresses count as their IPv4 address and IPv6 is counted per `/64`, so one
+/// host cannot multiply its budget by rotating addresses inside its own prefix.
+#[derive(Debug)]
+struct PeerLimiter {
+    max: usize,
+    counts: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl PeerLimiter {
+    fn key(ip: IpAddr) -> IpAddr {
+        match ip.to_canonical() {
+            IpAddr::V6(v6) => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(octets.into())
+            }
+            v4 => v4,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, usize>> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn try_take(&self, ip: IpAddr) -> bool {
+        let mut counts = self.lock();
+        let held = counts.entry(Self::key(ip)).or_insert(0);
+        if *held >= self.max {
+            return false;
+        }
+        *held += 1;
+        true
+    }
+
+    fn release(&self, ip: IpAddr) {
+        let mut counts = self.lock();
+        let key = Self::key(ip);
+        if let Some(held) = counts.get_mut(&key) {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                counts.remove(&key);
+            }
+        }
+    }
+}
+
+/// One connection slot: the global permit plus the peer's share. Both are returned on drop.
+#[derive(Debug)]
+pub(crate) struct Permit {
+    _global: OwnedSemaphorePermit,
+    peer: Option<(Arc<PeerLimiter>, IpAddr)>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some((limiter, ip)) = self.peer.take() {
+            limiter.release(ip);
+        }
+    }
 }
 
 impl Realtime {
@@ -338,6 +446,14 @@ impl Realtime {
             sse: sse::SseSettings::from(&config.sse),
             permits: Arc::new(Semaphore::new(config.max_connections)),
             max_connections: config.max_connections,
+            peers: Arc::new(PeerLimiter {
+                max: if config.max_per_peer == 0 {
+                    usize::MAX
+                } else {
+                    config.max_per_peer
+                },
+                counts: Mutex::new(HashMap::new()),
+            }),
         })
     }
 
@@ -347,11 +463,26 @@ impl Realtime {
             .saturating_sub(self.permits.available_permits())
     }
 
-    /// Reserves a connection slot, or `503` with `Retry-After`.
-    pub(crate) fn acquire(&self) -> Result<OwnedSemaphorePermit> {
-        Arc::clone(&self.permits)
+    /// Reserves a connection slot for `peer` (the TCP peer of the request, when known): `503` with `Retry-After` when
+    /// the global cap is reached, `429` with `Retry-After` when this peer already holds its share.
+    pub(crate) fn acquire(&self, peer: Option<IpAddr>) -> Result<Permit> {
+        let global = Arc::clone(&self.permits)
             .try_acquire_owned()
-            .map_err(|_| AppError::overloaded())
+            .map_err(|_| AppError::overloaded())?;
+        let peer = match peer {
+            Some(ip) if self.peers.max != usize::MAX => {
+                if !self.peers.try_take(ip) {
+                    tracing::debug!(target: "steelwake_realtime", "connection refused: per-peer cap reached");
+                    return Err(AppError::too_many_requests(Some(1)));
+                }
+                Some((Arc::clone(&self.peers), ip))
+            }
+            _ => None,
+        };
+        Ok(Permit {
+            _global: global,
+            peer,
+        })
     }
 }
 

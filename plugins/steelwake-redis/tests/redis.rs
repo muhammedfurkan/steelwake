@@ -94,11 +94,12 @@ fn configuration_is_validated_field_by_field_without_echoing_values() {
     type Tweak = Box<dyn Fn(&mut RedisConfig)>;
 
     const CANARY: &str = "CANARY-pw-55ef";
-    let good = RedisConfig::new(
+    let mut good = RedisConfig::new(
         format!("redis://:{CANARY}@cache.internal:6379/0"),
         "app",
         FailurePolicy::FailOpen,
     );
+    good.allow_plaintext = true; // a password over plain redis:// to another host needs the explicit opt-in
     assert!(good.validate().is_ok());
     assert!(
         !format!("{good:?}").contains(CANARY),
@@ -162,6 +163,7 @@ fn configuration_is_validated_field_by_field_without_echoing_values() {
             "app",
             FailurePolicy::FailClosed,
         );
+        config.allow_plaintext = true;
         tweak(&mut config);
         let error = config.validate().unwrap_err();
         assert_eq!(error.code(), "SWK-E004", "{path}");
@@ -508,6 +510,89 @@ async fn fail_closed_fails_fast_during_an_outage_and_reconnects_by_itself() {
         .await
         .unwrap();
     assert_eq!(cache.get_bytes("k").await.unwrap(), Some(b"again".to_vec()));
+}
+
+#[tokio::test]
+async fn strict_writes_report_a_failed_redis_even_under_fail_open() {
+    let mut server = server();
+    let cache = connect(&server, "strict", FailurePolicy::FailOpen).await;
+    let ttl = Duration::from_secs(60);
+
+    // While Redis is up the strict calls behave like the plain ones.
+    cache
+        .set_strict(
+            "k",
+            &Profile {
+                id: 1,
+                name: "A".into(),
+            },
+            ttl,
+        )
+        .await
+        .unwrap();
+    cache.set_bytes_strict("raw", b"v", ttl).await.unwrap();
+    assert!(cache.delete_strict("k").await.unwrap());
+    assert!(!cache.delete_strict("k").await.unwrap());
+    // Argument errors are errors on every path.
+    assert!(cache.delete_strict("").await.is_err());
+
+    server.stop();
+    // The plain calls hide the outage (fail-open)...
+    assert!(!cache.delete("raw").await.unwrap());
+    cache.set_bytes("raw", b"v", ttl).await.unwrap();
+    // ...the strict ones do not: a cached authorisation entry must not outlive a revocation unnoticed.
+    let error = cache.delete_strict("raw").await.unwrap_err();
+    assert!(error.status().as_u16() >= 500, "{error:?}");
+    assert!(cache.set_bytes_strict("raw", b"v", ttl).await.is_err());
+    assert!(
+        cache
+            .set_strict(
+                "k",
+                &Profile {
+                    id: 2,
+                    name: "B".into()
+                },
+                ttl
+            )
+            .await
+            .is_err()
+    );
+    server.restart().unwrap();
+}
+
+#[test]
+fn a_password_over_plain_redis_to_another_host_is_refused_unless_opted_in() {
+    const CANARY: &str = "CANARY-pw-91cd";
+    let make = |url: String| RedisConfig::new(url, "ns", FailurePolicy::FailClosed);
+    for refused in [
+        format!("redis://:{CANARY}@cache.internal:6379"),
+        format!("redis://user:{CANARY}@10.0.0.5:6379/1"),
+        format!("redis://:{CANARY}@localhost.example.com:6379"),
+    ] {
+        let error = make(refused.clone()).validate().unwrap_err();
+        assert!(
+            error.issues().iter().any(|i| i.path == "redis.url"),
+            "{refused}: {:?}",
+            error.issues()
+        );
+        assert!(!chain(&error).contains(CANARY), "{refused}");
+        let mut opted_in = make(refused.clone());
+        opted_in.allow_plaintext = true;
+        opted_in.validate().unwrap();
+    }
+    for allowed in [
+        format!("redis://:{CANARY}@127.0.0.1:6379"),
+        format!("redis://:{CANARY}@localhost:6379"),
+        format!("redis://:{CANARY}@[::1]:6379"),
+        format!("redis://:{CANARY}@127.0.0.2:6379"),
+        "redis://cache.internal:6379".to_owned(), // no credentials to protect
+        format!("rediss://:{CANARY}@cache.internal:6380"),
+        format!("unix:///run/redis.sock?pass={CANARY}"),
+    ] {
+        make(allowed.clone())
+            .validate()
+            .unwrap_or_else(|e| panic!("{allowed}: {:?}", e.issues()));
+    }
 }
 
 #[tokio::test]

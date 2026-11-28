@@ -8,13 +8,12 @@ use futures_util::stream;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderName, HeaderValue};
 use http_body::Frame;
 use http_body_util::StreamBody;
-use steelwake_core::{Context, HttpBody, Response, Result, Shutdown};
-use tokio::sync::OwnedSemaphorePermit;
+use steelwake_core::{Context, HttpBody, PeerAddr, Response, Result, Shutdown};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Realtime, SseConfig, millis};
+use crate::{Permit, Realtime, SseConfig, millis};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SseSettings {
@@ -238,7 +237,7 @@ struct State {
     heartbeat: tokio::time::Interval,
     deadline: Option<Instant>,
     opening: Vec<Bytes>,
-    _permit: OwnedSemaphorePermit,
+    _permit: Permit,
     // Cancels `closed` when the body is dropped: the client went away (or the stream ended).
     _guard: tokio_util::sync::DropGuard,
 }
@@ -282,12 +281,17 @@ impl Realtime {
     /// Starts an SSE stream: returns the producer handle and the streaming response (`text/event-stream`).
     ///
     /// The response is written as the producer sends; nothing is buffered beyond the bounded queue. It also
-    /// counts against the connection cap until the client disconnects or the stream ends.
+    /// counts against the connection caps until the client disconnects or the stream ends.
+    ///
+    /// **Authenticate before calling this**: put a `steelwake-auth` hook on the route. The caps are global and per
+    /// peer IP, not per user, and an anonymous stream is a held connection.
     ///
     /// # Errors
-    /// `503` with `Retry-After` when the connection cap is reached.
+    /// `503` with `Retry-After` when the global connection cap is reached, `429` with `Retry-After` when the peer IP
+    /// already holds `max_per_peer` connections.
     pub fn sse(&self, ctx: &Context) -> Result<(SseSender, Response)> {
-        let permit = self.acquire()?;
+        let peer = ctx.extensions().get::<PeerAddr>().map(|p| p.0.ip());
+        let permit = self.acquire(peer)?;
         let settings = self.sse.clone();
         let (tx, rx) = mpsc::channel(settings.queue);
         let closed = CancellationToken::new();

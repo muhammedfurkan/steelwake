@@ -38,7 +38,8 @@ pub enum SslMode {
     Prefer,
     /// Require TLS but do **not** verify the server certificate (protects against passive eavesdropping only).
     Require,
-    /// Require TLS and a server certificate signed by a trusted CA.
+    /// Require TLS and a server certificate signed by a trusted CA. The host name is **not** checked: with the system
+    /// trust store that accepts a certificate for any host, so use it only with `ssl_root_cert` (a private CA).
     VerifyCa,
     /// Require TLS, a certificate signed by a trusted CA **and** matching the host name. The setting for production.
     VerifyFull,
@@ -105,8 +106,10 @@ pub struct PostgresConfig {
     /// Run the migrations passed to [`crate::install`] once at startup. Refused when `production` is set.
     #[serde(default)]
     pub auto_migrate: bool,
-    /// Marks this as a production database: no automatic migration, and a connection over the network must verify the
-    /// server certificate (`verify-ca` or `verify-full`); loopback and Unix-socket connections are exempt.
+    /// Marks this as a production database: no automatic migration, and a connection over the network must use
+    /// `verify-full` (`verify-ca` is accepted only together with `ssl_root_cert`, i.e. a private CA: `verify-ca` against
+    /// the operating system's trust store accepts a certificate issued to *any* host name); loopback and Unix-socket
+    /// connections are exempt.
     #[serde(default)]
     pub production: bool,
     /// TLS mode. When absent the URL's `sslmode` parameter applies (`SQLx`'s default is `prefer`).
@@ -249,12 +252,16 @@ impl PostgresConfig {
                 bad(path, "format", "must not be empty");
             }
         }
-        if self.production && !mode.verifies() && !self.stays_on_this_machine() {
-            bad(
-                "ssl_mode",
-                "production",
-                "a production database reached over the network must verify the server certificate (ssl_mode verify-ca or verify-full)",
-            );
+        if self.production && !self.stays_on_this_machine() {
+            let strong = mode == SslMode::VerifyFull
+                || (mode == SslMode::VerifyCa && self.ssl_root_cert.is_some());
+            if !strong {
+                bad(
+                    "ssl_mode",
+                    "production",
+                    "a production database reached over the network must use ssl_mode verify-full (verify-ca only together with ssl_root_cert, a private CA: against the system trust store it accepts a certificate for any host name)",
+                );
+            }
         }
         if !(1..=1000).contains(&self.max_connections) {
             bad("max_connections", "range", "must be between 1 and 1000");

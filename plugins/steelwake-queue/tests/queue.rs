@@ -800,6 +800,186 @@ async fn a_panicking_handler_is_retried_and_does_not_stop_the_worker() {
 }
 
 #[tokio::test]
+async fn a_handler_closure_that_panics_before_returning_its_future_is_a_failed_run() {
+    let env = env().await;
+    // Not `async fn`/`async move` at the top: the closure itself panics while *building* the future.
+    #[allow(clippy::manual_async_fn)]
+    let worker = Worker::start(env.queue.clone(), fast("early_panic"), |job| {
+        assert!(
+            job.payload.get("early").is_none(),
+            "panics before the future exists"
+        );
+        async move { Ok(()) }
+    });
+    let doomed = env
+        .queue
+        .enqueue(
+            "early_panic",
+            &json!({"early": true}),
+            EnqueueOptions::default().max_attempts(2),
+        )
+        .await
+        .unwrap();
+    eventually(
+        "the job is dead-lettered with a reason",
+        Duration::from_secs(5),
+        || async { state_of(&env, doomed.id).await.0 == "dead" },
+    )
+    .await;
+    assert_eq!(
+        env.queue.dead_letters("early_panic", 10).await.unwrap()[0]
+            .last_error
+            .as_deref(),
+        Some("the handler panicked"),
+        "recorded by the worker, not by a lease that ran out"
+    );
+    // The worker (and its concurrency slots) survived.
+    let fine = env
+        .queue
+        .enqueue("early_panic", &json!({}), EnqueueOptions::default())
+        .await
+        .unwrap();
+    eventually("a later job runs", Duration::from_secs(5), || async {
+        state_of(&env, fine.id).await.0 == "done"
+    })
+    .await;
+    worker.drain().await;
+}
+
+/// Counts how many handler futures were dropped without finishing.
+struct DropCount(Arc<AtomicUsize>);
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_hung_handler_is_cut_off_by_job_timeout_even_though_its_lease_is_renewed() {
+    let env = env().await;
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut config = fast("hung");
+    config.concurrency = 1;
+    config.job_timeout = Some(Duration::from_millis(300));
+    let seen = Arc::clone(&dropped);
+    let worker = Worker::start(env.queue.clone(), config, move |job| {
+        let seen = Arc::clone(&seen);
+        async move {
+            if job.payload.get("hang").is_some() {
+                let _guard = DropCount(seen);
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    });
+    let hung = env
+        .queue
+        .enqueue(
+            "hung",
+            &json!({"hang": true}),
+            EnqueueOptions::default().max_attempts(2),
+        )
+        .await
+        .unwrap();
+    // With a single slot, the next job can only run once the hung handler was cancelled.
+    let after = env
+        .queue
+        .enqueue("hung", &json!({}), EnqueueOptions::default())
+        .await
+        .unwrap();
+    eventually("the hung job is dead", Duration::from_secs(10), || async {
+        state_of(&env, hung.id).await.0 == "dead"
+    })
+    .await;
+    assert_eq!(
+        state_of(&env, hung.id).await.1,
+        2,
+        "retried once, then dead"
+    );
+    assert_eq!(
+        env.queue.dead_letters("hung", 10).await.unwrap()[0]
+            .last_error
+            .as_deref(),
+        Some("the handler exceeded job_timeout")
+    );
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        2,
+        "both handler futures were dropped"
+    );
+    eventually(
+        "the slot was freed for the next job",
+        Duration::from_secs(5),
+        || async { state_of(&env, after.id).await.0 == "done" },
+    )
+    .await;
+    worker.drain().await;
+}
+
+#[test]
+fn job_timeout_is_validated_and_bounded_by_default() {
+    let mut config = WorkerConfig::new("q");
+    assert_eq!(config.job_timeout, Some(Duration::from_secs(15 * 60)));
+    config.validate().unwrap();
+    config.job_timeout = None;
+    config.validate().unwrap();
+    for bad in [
+        Duration::ZERO,
+        Duration::from_millis(5),
+        Duration::from_secs(86_401),
+    ] {
+        config.job_timeout = Some(bad);
+        let error = config.validate().unwrap_err();
+        assert!(
+            error
+                .issues()
+                .iter()
+                .any(|i| i.path == "worker.job_timeout"),
+            "{bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_schedule_key_prefix_is_reserved_for_the_scheduler() {
+    let env = env().await;
+    for key in ["schedule:nightly:1700000000", "schedule:", "schedule:x"] {
+        let error = env
+            .queue
+            .enqueue("reserved", &json!({}), EnqueueOptions::default().key(key))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status().as_u16(), 400, "{key}");
+    }
+    // Other keys, including ones that merely contain or resemble the prefix, are fine.
+    for key in ["Schedule:a", "my-schedule:a", "schedules:a", "schedule"] {
+        env.queue
+            .enqueue("reserved", &json!({}), EnqueueOptions::default().key(key))
+            .await
+            .unwrap();
+    }
+    // The scheduler itself still uses the prefix.
+    let scheduler = Scheduler::new(
+        env.queue.clone(),
+        vec![Schedule::new(
+            "nightly",
+            "* * * * *",
+            "UTC",
+            "reserved_sched",
+        )],
+    )
+    .unwrap();
+    let inserted = scheduler
+        .tick(
+            "2026-01-01T00:00:00Z".parse().unwrap(),
+            "2026-01-01T00:02:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inserted, 2);
+}
+
+#[tokio::test]
 async fn very_long_error_text_is_truncated() {
     let env = env().await;
     let worker = Worker::start(env.queue.clone(), fast("verbose"), |_job| async {

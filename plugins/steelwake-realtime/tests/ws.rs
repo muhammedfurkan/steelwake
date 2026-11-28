@@ -127,6 +127,13 @@ async fn echoes_text_and_binary_with_a_real_client() {
         Wire::binary(vec![0u8, 255, 7])
     );
 
+    // A frame far larger than the per-session read buffer still arrives intact.
+    let big: Vec<u8> = (0..60_000_u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    client.send(Wire::binary(big.clone())).await.unwrap();
+    assert_eq!(client.next().await.unwrap().unwrap(), Wire::binary(big));
+
     // Order is preserved across many messages.
     for n in 0..200 {
         client.send(Wire::text(n.to_string())).await.unwrap();
@@ -349,6 +356,169 @@ async fn connection_cap_is_enforced_and_slots_are_released() {
     })
     .await;
     drop(b);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_peer_cannot_take_every_slot() {
+    let probe = Arc::new(Probe::default());
+    let mut cfg = config();
+    cfg.max_connections = 10;
+    cfg.max_per_peer = 2;
+    let server = start(cfg, &probe).await;
+
+    let (a, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+    assert_eq!(status_of(&head), 101);
+    let (b, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+    assert_eq!(status_of(&head), 101);
+    let (_c, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+    assert_eq!(status_of(&head), 429, "{head}");
+    assert!(header_of(&head, "retry-after").is_some(), "{head}");
+
+    drop(a);
+    eventually("the peer's slot is released", T, || async {
+        let (_s, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+        status_of(&head) == 101
+    })
+    .await;
+    drop(b);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_default_per_peer_cap_is_sixteen_and_zero_means_unlimited() {
+    assert_eq!(RealtimeConfig::default().max_per_peer, 16);
+
+    let probe = Arc::new(Probe::default());
+    let server = start(config(), &probe).await;
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        let (stream, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+        assert_eq!(status_of(&head), 101, "{head}");
+        held.push(stream);
+    }
+    let (_extra, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+    assert_eq!(status_of(&head), 429, "{head}");
+    drop(held);
+    server.shutdown().await.unwrap();
+
+    let mut cfg = config();
+    cfg.max_per_peer = 0;
+    let server = start(cfg, &probe).await;
+    let mut held = Vec::new();
+    for _ in 0..20 {
+        let (stream, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+        assert_eq!(status_of(&head), 101, "{head}");
+        held.push(stream);
+    }
+    drop(held);
+    server.shutdown().await.unwrap();
+}
+
+#[test]
+fn realtime_limits_are_validated() {
+    let cfg = RealtimeConfig {
+        max_per_peer: 100_001,
+        ..RealtimeConfig::default()
+    };
+    assert!(cfg.validate().is_err());
+    let mut cfg = RealtimeConfig::default();
+    cfg.websocket.max_lifetime_ms = Some(10);
+    assert!(cfg.validate().is_err());
+    let mut cfg = RealtimeConfig::default();
+    cfg.websocket.max_lifetime_ms = None;
+    assert!(cfg.validate().is_ok());
+    assert_eq!(
+        RealtimeConfig::default().websocket.max_lifetime_ms,
+        Some(3_600_000)
+    );
+}
+
+#[tokio::test]
+async fn a_session_is_closed_with_1001_when_its_lifetime_is_up() {
+    let probe = Arc::new(Probe::default());
+    let mut cfg = config();
+    cfg.websocket.max_lifetime_ms = Some(1_000);
+    let server = start(cfg, &probe).await;
+
+    let (mut stream, head) = raw_upgrade(server.addr(), "/idle", &[]).await;
+    assert_eq!(status_of(&head), 101);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        expect_close(&mut stream, Duration::from_secs(5)).await,
+        Some(1001)
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "closed too early: {:?}",
+        started.elapsed()
+    );
+    // The handler is cancelled and the slot is free again.
+    stream
+        .write_all(&client_frame(0x8, &1000u16.to_be_bytes(), true))
+        .await
+        .unwrap();
+    eventually("handler cancelled", T, || async { probe.cancelled() == 1 }).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn close_reasons_are_cut_by_bytes_and_unsendable_codes_become_1011() {
+    let probe = Arc::new(Probe::default());
+    let mut app = App::new();
+    install(&mut app, config()).unwrap();
+    for (path, code, reason) in [
+        ("/long", 4000_u16, "\u{e9}".repeat(100)),
+        ("/ascii", 1000, "x".repeat(500)),
+        ("/c1005", 1005, "no".to_owned()),
+        ("/c1006", 1006, String::new()),
+        ("/c1015", 1015, String::new()),
+        ("/c999", 999, String::new()),
+        ("/c2000", 2000, String::new()),
+        ("/c5000", 5000, String::new()),
+        ("/c3000", 3000, "iana".to_owned()),
+    ] {
+        app.get(
+            path,
+            upgrade_handler(&probe, move |socket: WebSocket, _probe: Arc<Probe>| {
+                let reason = reason.clone();
+                async move { socket.close(code, &reason).await }
+            }),
+        )
+        .unwrap();
+    }
+    let server = TestServer::start(app).await.unwrap();
+    let close_of = |path: &'static str| {
+        let addr = server.addr();
+        async move {
+            let (mut stream, _) = raw_upgrade(addr, path, &[]).await;
+            let (opcode, payload) = read_frame(&mut stream, T).await.unwrap();
+            assert_eq!(opcode, 0x8, "{path}");
+            payload
+        }
+    };
+
+    let payload = close_of("/long").await;
+    assert!(
+        payload.len() <= 125,
+        "control frame payload: {}",
+        payload.len()
+    );
+    assert_eq!(close_code(&payload), Some(4000));
+    let reason = std::str::from_utf8(&payload[2..]).expect("cut on a character boundary");
+    assert_eq!(reason, "\u{e9}".repeat(61)); // 122 bytes: the 62nd character would end at 124
+
+    let payload = close_of("/ascii").await;
+    assert_eq!(payload.len(), 125);
+    assert_eq!(close_code(&payload), Some(1000));
+
+    for path in ["/c1005", "/c1006", "/c1015", "/c999", "/c2000", "/c5000"] {
+        let payload = close_of(path).await;
+        assert_eq!(close_code(&payload), Some(1011), "{path}");
+    }
+    let payload = close_of("/c3000").await;
+    assert_eq!(close_code(&payload), Some(3000));
+    assert_eq!(&payload[2..], b"iana");
     server.shutdown().await.unwrap();
 }
 

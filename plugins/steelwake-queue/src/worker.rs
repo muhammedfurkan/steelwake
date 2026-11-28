@@ -87,6 +87,12 @@ pub struct WorkerConfig {
     pub drain_deadline: Duration,
     /// Renew the lease while a handler runs (default true). Turning it off means a handler must finish within `lease`.
     pub heartbeat: bool,
+    /// Longest one handler run may take (10 ms – 1 day, default 15 minutes); `None` = unlimited. Lease renewal keeps a
+    /// *hung* handler's job claimed forever, so without this bound a stuck future pins a concurrency slot (and its
+    /// job) until the process restarts. When it elapses the handler future is **dropped** and the job fails with
+    /// `the handler exceeded job_timeout` (retried with backoff, dead-lettered when attempts run out). Set it above
+    /// the slowest legitimate run.
+    pub job_timeout: Option<Duration>,
 }
 
 impl WorkerConfig {
@@ -101,6 +107,7 @@ impl WorkerConfig {
             max_backoff: Duration::from_secs(300),
             drain_deadline: Duration::from_secs(30),
             heartbeat: true,
+            job_timeout: Some(Duration::from_secs(15 * 60)),
         }
     }
 
@@ -148,6 +155,12 @@ impl WorkerConfig {
         }
         if self.drain_deadline > Duration::from_secs(3600) {
             bad("drain_deadline", "must be at most one hour");
+        }
+        if self
+            .job_timeout
+            .is_some_and(|t| !within(t, Duration::from_millis(10), Duration::from_secs(86_400)))
+        {
+            bad("job_timeout", "must be between 10 ms and 1 day (or None)");
         }
         if issues.is_empty() {
             return Ok(());
@@ -409,6 +422,7 @@ enum Outcome {
 enum Ended {
     Finished(std::thread::Result<std::result::Result<(), JobError>>),
     LeaseLost,
+    TimedOut,
     Forced,
 }
 
@@ -430,26 +444,22 @@ async fn process(
         payload: claimed.payload.clone(),
     };
     let attempt = job.attempt;
-    let ended = run_handler(store, config, handler(job), id, token, force).await;
+    let ended = run_handler(store, config, handler, job, id, token, force).await;
     match ended {
         Ended::Finished(Ok(Ok(()))) => ack_job(store, id, token, attempt).await,
         Ended::Finished(Ok(Err(error))) => {
             fail_job(store, config, &claimed, error, attempt).await;
         }
         Ended::Finished(Err(_panic)) => {
-            let delay = backoff_delay(
-                u32::try_from(claimed.attempts).unwrap_or(1),
-                config.base_backoff,
-                config.max_backoff,
-                random_unit(),
+            retry_after_backoff(store, config, &claimed, "the handler panicked").await;
+        }
+        Ended::TimedOut => {
+            tracing::warn!(
+                job = id,
+                attempt,
+                "the handler exceeded job_timeout and was cancelled"
             );
-            if store
-                .fail(id, token, delay, "the handler panicked", false)
-                .await
-                .is_err()
-            {
-                tracing::warn!(job = id, attempt, "could not record a handler panic");
-            }
+            retry_after_backoff(store, config, &claimed, "the handler exceeded job_timeout").await;
         }
         Ended::LeaseLost => {
             tracing::warn!(
@@ -466,18 +476,49 @@ async fn process(
     Outcome::Done
 }
 
-/// Drives the handler to completion while renewing the lease; stops early when the lease is lost or the worker is
-/// forced down.
+/// Fails the job so it is retried after the worker's backoff (or dead-lettered when its attempts are used up).
+async fn retry_after_backoff(store: &Store, config: &WorkerConfig, claimed: &Claimed, why: &str) {
+    let (id, token) = (claimed.id, claimed.token);
+    let delay = backoff_delay(
+        u32::try_from(claimed.attempts).unwrap_or(1),
+        config.base_backoff,
+        config.max_backoff,
+        random_unit(),
+    );
+    if store.fail(id, token, delay, why, false).await.is_err() {
+        tracing::warn!(
+            job = id,
+            why,
+            "could not record the failure of a handler run"
+        );
+    }
+}
+
+/// Drives the handler to completion while renewing the lease; stops early when the lease is lost, the run exceeds
+/// `job_timeout` or the worker is forced down. The handler is *called* inside the unwind guard too, so a closure that
+/// panics before it returns its future is a failed run like any other panic.
 async fn run_handler(
     store: &Store,
     config: &WorkerConfig,
-    work: BoxFuture<'static, std::result::Result<(), JobError>>,
+    handler: &Handler,
+    job: Job,
     id: i64,
     token: i64,
     force: &CancellationToken,
 ) -> Ended {
+    let work = match std::panic::catch_unwind(AssertUnwindSafe(|| handler(job))) {
+        Ok(work) => work,
+        Err(panic) => return Ended::Finished(Err(panic)),
+    };
     let work = AssertUnwindSafe(work).catch_unwind();
     tokio::pin!(work);
+    let timeout = async {
+        match config.job_timeout {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(timeout);
     let mut beat = tokio::time::interval((config.lease / 3).max(Duration::from_millis(10)));
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     beat.reset();
@@ -485,6 +526,7 @@ async fn run_handler(
         tokio::select! {
             result = &mut work => break Ended::Finished(result),
             () = force.cancelled() => break Ended::Forced,
+            () = &mut timeout => break Ended::TimedOut,
             _ = beat.tick(), if config.heartbeat => {
                 match store.extend(id, token, config.lease).await {
                     Ok(true) => {}

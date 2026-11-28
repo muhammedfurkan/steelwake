@@ -9,8 +9,12 @@
 //!   `method` a closed set. The [`Metrics`] registry additionally enforces a hard cap on the number of series.
 //! * **Liveness vs readiness.** `GET /livez` is `200` while the process serves requests (it checks nothing else).
 //!   `GET /readyz` is `200` only if the application is marked ready, the server is not shutting down and every registered
-//!   check passes; otherwise `503`. The body names checks and says `ok`/`failed`/`timeout`, never why.
-//! * **`GET /metrics`** in Prometheus text format, optionally behind a bearer token.
+//!   check passes; otherwise `503`. Check results are cached for `readiness_cache_ms` (default 1 s) and concurrent
+//!   requests share one evaluation, so the endpoint cannot be used to hammer the dependencies. The body names checks and says `ok`/`failed`/`timeout`, never why.
+//! * **`GET /metrics`** in Prometheus text format, optionally behind a bearer token. Without `metrics_token` it is open
+//!   to whoever can reach the port, and it discloses the route templates, status codes, readiness check names and
+//!   build info: set `metrics_token` or serve the endpoints on a private listener / behind the proxy. The series cap
+//!   (`max_series`) is shared with the application's own metrics registered through [`Telemetry::metrics`].
 //! * **Optional OTLP** (feature `otlp`): the same metrics pushed as OTLP/HTTP JSON; export failures never affect requests.
 
 mod metrics;
@@ -47,6 +51,9 @@ fn default_buckets() -> Vec<f64> {
 fn default_check_timeout_ms() -> u64 {
     1_000
 }
+fn default_readiness_cache_ms() -> u64 {
+    1_000
+}
 fn yes() -> bool {
     true
 }
@@ -74,6 +81,11 @@ pub struct TelemetryConfig {
     /// Longest a single readiness check may take (10 ms – 60 s).
     #[serde(default = "default_check_timeout_ms")]
     pub readiness_check_timeout_ms: u64,
+    /// How long `GET /readyz` reuses the last result of the readiness checks (0 – 60 s). Default 1 s. Concurrent requests
+    /// always share one evaluation; this adds that a probe flood (or an anonymous scanner) cannot make the server run
+    /// every check, each of which may query a database, more than once per interval. `0` = no reuse between evaluations.
+    #[serde(default = "default_readiness_cache_ms")]
+    pub readiness_cache_ms: u64,
     /// Whether the application starts out ready. Set `false` and call [`Telemetry::set_ready`] after warm-up.
     #[serde(default = "yes")]
     pub start_ready: bool,
@@ -92,6 +104,7 @@ impl Default for TelemetryConfig {
             base_path: String::new(),
             metrics_token: None,
             readiness_check_timeout_ms: default_check_timeout_ms(),
+            readiness_cache_ms: default_readiness_cache_ms(),
             start_ready: true,
             #[cfg(feature = "otlp")]
             otlp: None,
@@ -164,6 +177,12 @@ impl TelemetryConfig {
             bad(
                 "readiness_check_timeout_ms",
                 "must be between 10 and 60000 milliseconds",
+            );
+        }
+        if self.readiness_cache_ms > 60_000 {
+            bad(
+                "readiness_cache_ms",
+                "must be between 0 and 60000 milliseconds",
             );
         }
         #[cfg(feature = "otlp")]
@@ -273,7 +292,8 @@ impl Telemetry {
     }
 
     /// Registers a readiness check named `name` (`a-z`, `0-9`, `_`; at most 32 checks). The check runs on every
-    /// `/readyz` request, concurrently with the others, bounded by `readiness_check_timeout_ms`.
+    /// evaluation, concurrently with the others, bounded by `readiness_check_timeout_ms`. `/readyz` reuses a result for
+    /// `readiness_cache_ms` and shares one evaluation between concurrent requests, so a check is not run per request.
     ///
     /// ```
     /// # use steelwake_telemetry::{Telemetry, TelemetryConfig};
@@ -294,7 +314,7 @@ impl Telemetry {
         self.inner.readiness.add(name, check)
     }
 
-    /// Runs the checks now (what `/readyz` does).
+    /// Runs the checks now, bypassing the `/readyz` result cache.
     pub async fn run_checks(&self) -> std::collections::BTreeMap<String, CheckStatus> {
         let timeout = Duration::from_millis(self.inner.config.readiness_check_timeout_ms);
         self.inner.readiness.run(timeout).await
@@ -392,7 +412,9 @@ impl Telemetry {
     pub async fn evaluate(&self, draining: bool) -> ReadinessReport {
         let marked = self.is_marked_ready();
         let checks = if marked && !draining {
-            self.run_checks().await
+            let timeout = Duration::from_millis(self.inner.config.readiness_check_timeout_ms);
+            let ttl = Duration::from_millis(self.inner.config.readiness_cache_ms);
+            self.inner.readiness.run_cached(timeout, ttl).await
         } else {
             std::collections::BTreeMap::new()
         };
