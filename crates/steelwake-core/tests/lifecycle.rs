@@ -284,6 +284,11 @@ async fn invalid_config_fails_before_listening() {
         |c| c.shutdown_deadline = Duration::ZERO,
         |c| c.max_connections = 0,
         |c| c.max_json_bytes = 0,
+        |c| c.body_read_timeout = Duration::ZERO,
+        |c| c.max_connections = usize::MAX,
+        |c| c.max_in_flight = usize::MAX,
+        |c| c.header_read_timeout = Duration::MAX,
+        |c| c.http2_idle_timeout = Duration::from_secs(25 * 60 * 60),
     ] {
         let mut config = ServerConfig::default();
         mutate(&mut config);

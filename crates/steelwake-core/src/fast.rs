@@ -21,7 +21,7 @@ use http::header::CONTENT_LENGTH;
 use hyper::body::Incoming;
 use pin_project_lite::pin_project;
 
-use crate::body::HttpBody;
+use crate::body::{HttpBody, IdleTimeout};
 use crate::context::{Context, LazyHead, RequestHead};
 use crate::error::AppError;
 use crate::request_id;
@@ -192,13 +192,16 @@ impl hyper::service::Service<http::Request<Incoming>> for ConnService {
 /// A request body the short path can take over: either Hyper's streaming body, or bytes the connection loop of
 /// [`crate::h1`] has already read.
 pub(crate) trait RequestBody: Sized {
-    /// The body as the handler sees it, limited to `limit` bytes.
-    fn into_http_body(self, limit: usize) -> HttpBody;
+    /// The body as the handler sees it, limited in size and, if it streams, in the time the peer may leave it idle.
+    fn into_http_body(self, config: &crate::config::ServerConfig) -> HttpBody;
 }
 
 impl RequestBody for Incoming {
-    fn into_http_body(self, limit: usize) -> HttpBody {
-        HttpBody::new_limited(self, limit)
+    fn into_http_body(self, config: &crate::config::ServerConfig) -> HttpBody {
+        HttpBody::new_limited(
+            IdleTimeout::new(self, config.body_read_timeout),
+            config.max_body_bytes,
+        )
     }
 }
 
@@ -207,7 +210,7 @@ impl RequestBody for Incoming {
 pub(crate) struct BufferedPayload<'a>(pub(crate) &'a bytes::Bytes, pub(crate) usize);
 
 impl RequestBody for BufferedPayload<'_> {
-    fn into_http_body(self, _limit: usize) -> HttpBody {
+    fn into_http_body(self, _config: &crate::config::ServerConfig) -> HttpBody {
         if self.0.len() == self.1 {
             HttpBody::empty()
         } else {
@@ -310,6 +313,7 @@ impl ConnService {
                 // the extensions from the start, and `RouteInput` is added next to them.
                 shared.conn.insert_into(&mut parts.extensions);
                 let mut app = shared.app.clone();
+                let body = IdleTimeout::new(body, shared.app.inner.config.body_read_timeout);
                 let request = http::Request::from_parts(parts, body);
                 CallFuture::General {
                     fut: Box::pin(tower_service::Service::call(&mut app, request)),
@@ -363,7 +367,7 @@ impl ConnService {
                         let direct = input.direct_handler(&route.core, &mut params);
                         let work = direct.unwrap_or_else(|| {
                             let (mut parts, lazy) = input.into_parts();
-                            let body = body.into_http_body(config.max_body_bytes);
+                            let body = body.into_http_body(config);
                             // What handlers may read from the request extensions: the TCP peer and the shutdown signals.
                             // The map is built only if the request's extensions are looked at. Hyper adds an entry of
                             // its own to an upgrade request: that one gets the general treatment.

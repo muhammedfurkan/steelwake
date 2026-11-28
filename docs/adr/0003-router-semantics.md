@@ -20,8 +20,14 @@ Status: accepted
 * Each parameter value is decoded **once**, after routing (`percent.rs`): malformed `%XX`,
   invalid UTF-8, and decoded `/`, `\`, NUL or control characters are rejected with `SWK-E101` (400).
   Wildcard captures may contain *literal* `/` (that is their purpose) but never an encoded one.
-  Decoded values are **never** to be used as filesystem paths without the caller's own sanitisation
-  (documented requirement for any future static-file plugin).
+  A wildcard capture that contains a `.` or `..` segment once decoded (`/files/../x`,
+  `/files/%2e%2e/x`, `/files/a/%2E/b`) is rejected the same way (`SWK-E101`, 400); names that merely
+  contain dots (`.hidden`, `a..b`, `...`) are fine. There is no opt-out. A single-segment `{param}` is
+  not affected: it has no separator to climb with. This removes the cheapest traversal, not the
+  need for care: decoded values are **never** to be used as filesystem paths without the caller's
+  own sanitisation (documented requirement for any future static-file plugin), because symlinks,
+  absolute-path replacement by `Path::join`, platform-specific names and double encoding by an
+  upstream proxy are not this layer's to catch.
 * HEAD: explicit HEAD route wins; otherwise the GET handler answers with body dropped and
   `Content-Length` preserved. OPTIONS: explicit route wins; otherwise `204` + `Allow` for matched
   paths only (CORS preflight is a separate, later concern).

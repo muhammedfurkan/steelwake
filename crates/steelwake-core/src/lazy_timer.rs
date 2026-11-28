@@ -17,6 +17,15 @@ use std::time::{Duration, Instant};
 use hyper::rt::{Sleep, Timer};
 use tokio::time::Instant as TokioInstant;
 
+/// The wait used instead of one that would overflow the clock: one year, which is "never" for a connection.
+const FAR_FUTURE: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// `now + after`, or a deadline far in the future if the sum would overflow the clock (which would panic).
+/// Configuration limits timeouts to 24 hours, so this is only a guard.
+pub(crate) fn deadline_after(now: TokioInstant, after: Duration) -> TokioInstant {
+    now.checked_add(after).unwrap_or_else(|| now + FAR_FUTURE)
+}
+
 /// A Tokio timer and the deadline it is currently armed for.
 type Armed = (Pin<Box<tokio::time::Sleep>>, TokioInstant);
 
@@ -46,7 +55,7 @@ impl LazyTimer {
 
 impl Timer for LazyTimer {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Sleep>> {
-        self.sleep_at(TokioInstant::now() + duration)
+        self.sleep_at(deadline_after(TokioInstant::now(), duration))
     }
 
     fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn Sleep>> {
@@ -179,5 +188,18 @@ mod tests {
         );
         tokio::time::advance(Duration::from_millis(1_100)).await;
         assert!(futures_util::poll!(second.as_mut()).is_ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_duration_that_overflows_the_clock_is_a_far_deadline_not_a_panic() {
+        let now = TokioInstant::now();
+        assert!(deadline_after(now, Duration::MAX) > now + Duration::from_secs(24 * 60 * 60));
+        assert_eq!(
+            deadline_after(now, Duration::from_secs(5)),
+            now + Duration::from_secs(5)
+        );
+        let timer = LazyTimer::new();
+        let mut sleep = timer.sleep(Duration::MAX);
+        assert!(futures_util::poll!(sleep.as_mut()).is_pending());
     }
 }

@@ -1,6 +1,7 @@
 //! The per-request [`Context`] and its body-free [`RequestHead`].
 
 use std::any::Any;
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
@@ -15,6 +16,7 @@ use crate::codes;
 use crate::config::ServerConfig;
 use crate::error::{AppError, Result};
 use crate::router::{PathParams, RouteCore};
+use crate::secret::RedactedHeaders;
 #[cfg(feature = "server")]
 pub(crate) use crate::signals::ConnInfo;
 
@@ -22,7 +24,8 @@ pub(crate) use crate::signals::ConnInfo;
 /// extensions, decoded path parameters, the provider registry and the request ID.
 ///
 /// Parts-only extractors receive `&mut RequestHead`, so they cannot touch the body.
-#[derive(Debug)]
+///
+/// `Debug` never prints the values of `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie` headers.
 pub struct RequestHead {
     method: Method,
     uri: Uri,
@@ -44,7 +47,6 @@ pub struct RequestHead {
 
 /// Ready headers and lazy HTTP/1.1 headers are mutually exclusive. The lazy case keeps
 /// the bytes for extractors that eventually ask for the full map.
-#[derive(Debug)]
 enum RequestHeaders {
     Ready(HeaderMap),
     #[cfg(feature = "server")]
@@ -57,7 +59,6 @@ enum RequestHeaders {
 /// The raw head of a request whose header map has not been built, and what the body extractors need to know about its
 /// headers without building it.
 #[cfg(feature = "server")]
-#[derive(Debug)]
 pub(crate) struct LazyHead {
     /// The request head as received, request line and headers.
     pub(crate) head: bytes::Bytes,
@@ -65,6 +66,51 @@ pub(crate) struct LazyHead {
     pub(crate) content_length: Option<u32>,
     /// Whether the first `Content-Type` is a JSON type.
     pub(crate) json: bool,
+}
+
+#[cfg(feature = "server")]
+impl fmt::Debug for LazyHead {
+    /// The head holds credentials in the clear: only its length is shown.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LazyHead")
+            .field("head_len", &self.head.len())
+            .field("content_length", &self.content_length)
+            .field("json", &self.json)
+            .finish()
+    }
+}
+
+impl fmt::Debug for RequestHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ready(headers) => f
+                .debug_tuple("Ready")
+                .field(&RedactedHeaders(headers))
+                .finish(),
+            #[cfg(feature = "server")]
+            Self::Lazy { raw, built } => f
+                .debug_struct("Lazy")
+                .field("raw", raw)
+                .field(
+                    "built",
+                    &built.get().map(|headers| RedactedHeaders(headers)),
+                )
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for RequestHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestHead")
+            .field("method", &self.method)
+            .field("uri", &self.uri)
+            .field("version", &self.version)
+            .field("headers", &self.headers)
+            .field("params", &self.params)
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Without the network server there is no connection to describe: this type has no values, so `conn` is always `None`.

@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::codes::{self, ErrorCode};
+use crate::secret::RedactedHeaders;
 
 /// Boxed, thread-safe error used for internal causes.
 pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
@@ -54,7 +55,6 @@ impl FieldIssue {
 /// `Display` shows only the public code and detail. The internal cause is
 /// available through [`std::error::Error::source`] and is only logged, or
 /// exposed when the explicit `expose_error_causes` policy is enabled.
-#[derive(Debug)]
 struct ErrorInner {
     code: &'static str,
     title: &'static str,
@@ -63,6 +63,20 @@ struct ErrorInner {
     source: Option<BoxError>,
     issues: Vec<FieldIssue>,
     headers: HeaderMap,
+}
+
+impl fmt::Debug for ErrorInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErrorInner")
+            .field("code", &self.code)
+            .field("title", &self.title)
+            .field("status", &self.status)
+            .field("detail", &self.detail)
+            .field("source", &self.source)
+            .field("issues", &self.issues)
+            .field("headers", &RedactedHeaders(&self.headers))
+            .finish()
+    }
 }
 
 /// The error type returned by handlers and framework APIs.
@@ -131,6 +145,14 @@ impl AppError {
     /// `404 Not Found`.
     pub fn not_found(detail: impl Into<Cow<'static, str>>) -> Self {
         Self::from_code(&codes::NOT_FOUND, detail)
+    }
+
+    /// `408 Request Timeout`: the peer stopped sending the request body.
+    pub fn body_read_timeout() -> Self {
+        Self::from_code(
+            &codes::BODY_READ_TIMEOUT,
+            "The request body stopped arriving and the read timed out.",
+        )
     }
 
     /// `409 Conflict`.
