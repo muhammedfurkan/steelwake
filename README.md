@@ -9,10 +9,11 @@ running it.
 
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-orange.svg)
-![status: release candidate](https://img.shields.io/badge/status-release%20candidate-yellow.svg)
+![status: developer preview](https://img.shields.io/badge/status-developer%20preview-yellow.svg)
 
-> **Status: release candidate under evaluation. Not released, not published, not production-ready.**
-> Nothing is on crates.io, the name has no trademark clearance, and there has been no independent security review.
+> **Status: 0.1 developer preview. Experimental and not production-ready: the API can change between 0.x releases.**
+> The name has had a desk review only, not legal trademark clearance. The code was read by four independent AI review sessions
+> (all findings fixed); no human or third-party security audit has taken place ([SECURITY.md](SECURITY.md)).
 > What was verified, on which platform and against which real service, is listed in [Verification](#verification).
 
 ## Highlights
@@ -36,15 +37,17 @@ running it.
 
 ## Quick start
 
-Steelwake is not published yet, so build the command-line tool from a checkout:
+Install the command-line tool (it needs Rust 1.88; the libraries need 1.85) and create a project:
 
 ```bash
-git clone <this repository> steelwake && cd steelwake
-cargo install --path crates/steelwake-cli --locked     # installs the `steelwake` binary
+cargo install steelwake-cli --locked     # installs the `steelwake` binary
 
-steelwake new my-api --template minimal --steelwake-path "$PWD"
+steelwake new my-api --template minimal
 cd my-api && cargo run
 ```
+
+Working on Steelwake itself? Build from a checkout and point generated projects at it:
+`cargo install --path crates/steelwake-cli --locked`, then `steelwake new my-api --steelwake-path "$PWD"`.
 
 ```bash
 curl http://127.0.0.1:3000/

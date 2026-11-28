@@ -1,6 +1,6 @@
 # {{name}} — instructions for coding agents
 
-* Language: Rust (edition 2024, MSRV 1.85). Framework: Steelwake (path dependency; not published).
+* Language: Rust (edition 2024, MSRV 1.85). Framework: Steelwake (0.x developer preview; the API can still change between minor versions).
 * Define the app in `src/lib.rs` (`app()`); `src/main.rs` only calls `steelwake::cli::run`.
 * Inspect before editing: `cargo run -- routes`, `cargo run -- describe`, `cargo run -- openapi` (they compile and run the project's code, so only on code you trust, but none start the server).
 * Project map: `steelwake manifest show` reads `.steelwake/manifest.json` (no code runs; `--section routes --limit 20` pages it). Regenerate after changing declarations: `steelwake manifest generate --trust`. CI drift check: `steelwake manifest check --trust`.

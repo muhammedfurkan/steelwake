@@ -68,7 +68,7 @@ enum Cmd {
         name: String,
         #[arg(long, value_enum, default_value = "minimal")]
         template: TemplateArg,
-        /// Path to a Steelwake checkout. Required until Steelwake is published.
+        /// Depend on this Steelwake checkout by path instead of the crates.io release (for working on Steelwake itself).
         #[arg(long)]
         steelwake_path: Option<PathBuf>,
         /// Directory to create the project in (default: the current directory).
@@ -555,22 +555,22 @@ fn cmd_new(
     dry_run: bool,
 ) -> Result<Value, CliError> {
     scaffold::validate_project_name(name).map_err(|m| CliError::usage("SWKC-100", m))?;
-    let steelwake_path = steelwake_path.ok_or_else(|| {
-        CliError::usage("SWKC-101", "Steelwake is not published yet: pass `--steelwake-path <checkout>` (the directory containing `crates/steelwake`)")
-    })?;
     let steelwake_root = steelwake_path
-        .canonicalize()
-        .ok()
-        .filter(|root| root.join("crates/steelwake/Cargo.toml").is_file())
-        .ok_or_else(|| {
-            CliError::usage(
-                "SWKC-102",
-                format!(
-                    "`{}` does not contain `crates/steelwake/Cargo.toml`",
-                    steelwake_path.display()
-                ),
-            )
-        })?;
+        .map(|path| {
+            path.canonicalize()
+                .ok()
+                .filter(|root| root.join("crates/steelwake/Cargo.toml").is_file())
+                .ok_or_else(|| {
+                    CliError::usage(
+                        "SWKC-102",
+                        format!(
+                            "`{}` does not contain `crates/steelwake/Cargo.toml`",
+                            path.display()
+                        ),
+                    )
+                })
+        })
+        .transpose()?;
     let base = match dir {
         Some(d) => d.to_path_buf(),
         None => std::env::current_dir().map_err(|e| {
@@ -591,7 +591,7 @@ fn cmd_new(
             ),
         ));
     }
-    let files: Vec<PlannedFile> = scaffold::render(template, name, &steelwake_root);
+    let files: Vec<PlannedFile> = scaffold::render(template, name, steelwake_root.as_deref());
     if !dry_run {
         if !target.exists() {
             std::fs::create_dir(&target).map_err(|e| {

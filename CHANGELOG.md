@@ -1,10 +1,28 @@
 # Changelog
 
-All notable changes are recorded here. Steelwake has **no released version**; everything is `Unreleased` and `0.0.0`.
+All notable changes are recorded here. Steelwake is a **0.x developer preview**: the API can change between minor versions.
 The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
 `docs/verification-status.md`.
 
 ## Unreleased
+
+## 0.1.0 (developer preview)
+
+The first release. Experimental: read [SECURITY.md](SECURITY.md) for what has and has not been reviewed.
+
+### Defaults and behaviour you will notice
+These came out of the security review and are deliberate; each has a setting or a documented reason.
+* **Time limits:** a request body must make progress within `body_read_timeout` (10 s, else `408` `SWK-E106`); HTTP/2 connections get a
+  10 s first-stream deadline, a 5 min idle timeout and a 1 h maximum age; WebSocket sessions close after `max_lifetime_ms` (1 h);
+  queue jobs time out after `job_timeout` (15 min); `/readyz` results are cached for `readiness_cache_ms` (1 s).
+* **Per-peer realtime budget:** `max_per_peer` is 16. Behind a proxy every client shares one peer address unless trusted-proxy handling is configured.
+* **Stricter validation:** wildcard captures reject `.` and `..` (`400`); `TrustedProxies` rejects a `/0` network; `Access::any_role([])` denies;
+  catch-up `max_age` for schedules is at most 7 days; the `schedule:` idempotency prefix is reserved.
+* **Credentials never travel in the clear by accident:** a Redis password over plain `redis://` to a non-loopback host and an OTLP bearer
+  token over `http://` to a non-loopback host are refused unless you opt in (`allow_plaintext`); a production Postgres connection over the
+  network needs `verify-full` (or `verify-ca` together with `ssl_root_cert`).
+* **Login endpoints need external rate limiting;** the framework does not provide it.
+* **`steelwake new`** now depends on the published crates by default (`--steelwake-path` is only for working on Steelwake itself).
 
 ### Added
 * **Core:** routing, typed extractors, modules, providers and scopes, hooks, Tower layers, configuration, RFC 9457 errors with stable

@@ -2,8 +2,9 @@
 
 **Simple by design. Powerful by Rust.** Hyper, Tokio ve Tower üzerinde çalışan, Rust için bir backend framework'ü.
 
-> **Durum: değerlendirme aşamasında bir release candidate. Sürüm olarak çıkarılmadı, yayımlanmadı, production'a hazır değil.** Ad için
-> marka açısından bir uygunluk onayı yok, bağımsız bir güvenlik incelemesi yapılmadı ve Windows üzerinde hiç çalıştırılmadı. Neyin hangi
+> **Durum: 0.1 developer preview. Deneysel, production'a hazır değil; API 0.x sürümleri arasında değişebilir.** Ad için yalnızca masa
+> başı bir inceleme yapıldı (hukuki marka onayı yok), kod dört bağımsız yapay zekâ oturumunca incelendi ama hiçbir insan ya da üçüncü
+> taraf denetçi tarafından incelenmedi ve Windows üzerinde hiç çalıştırılmadı. Neyin hangi
 > platformda ve hangi gerçek servise karşı doğrulandığı [özellik matrisinde](feature-matrix.md) ve [doğrulama durumu](../verification-status.html) sayfasında.
 
 ## Nereden başlamalı

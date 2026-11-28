@@ -2,8 +2,9 @@
 
 **Simple by design. Powerful by Rust.** A backend framework for Rust on Hyper, Tokio and Tower.
 
-> **Status: release candidate under evaluation. Not released, not published, not production-ready.** The name has no trademark
-> clearance, there has been no independent security review, and Windows has never been run. What was verified, on which platform
+> **Status: 0.1 developer preview. Experimental, not production-ready; the API can change between 0.x releases.** The name has had
+> a desk review only (no legal trademark clearance), the code was reviewed by four independent AI sessions but never by a human or
+> third-party auditor, and Windows has never been run. What was verified, on which platform
 > and against which real service, is in the [feature matrix](feature-matrix.md) and the [verification status](verification-status.md).
 
 ## Where to start

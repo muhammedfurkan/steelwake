@@ -1,6 +1,6 @@
 # Steelwake threat model
 
-Scope: the framework and its first-party adapters as they exist in this repository. Written by the project's authors; it is **not** a substitute for an independent security review, which is required before any release. "Evidence" names tests that exist and were run (see `docs/verification-status.md`); "gap" is something not covered.
+Scope: the framework and its first-party adapters as they exist in this repository. Written by the project's authors; it is **not** a substitute for a human or third-party security audit, which is recommended before production use. "Evidence" names tests that exist and were run (see `docs/verification-status.md`); "gap" is something not covered.
 
 ## Assets and attackers
 Assets: the application's data behind handlers, credentials the application holds (database URL, JWT keys, S3 and SMTP credentials, OIDC client secret), the host filesystem the CLI and MCP server can touch, availability of the process. Attackers considered: an unauthenticated network client, an authenticated low-privilege user, a malicious or buggy *upstream* (provider, proxy, S3/SMTP server), a malicious *input file/project* for the CLI/MCP, and a hostile dependency (supply chain). Not considered: a malicious application author, a compromised host, side channels, physical access.
@@ -31,7 +31,7 @@ Assets: the application's data behind handlers, credentials the application hold
 
 ## Findings
 * No unresolved high or critical finding **that this work could detect**. Findings recorded: (1) hyper's tolerance of odd-but-chunked `Transfer-Encoding` lists (documented above, medium only behind a disagreeing proxy); (2) RUSTSEC-2026-0459 in the SQLite adapter's dependency (resolved by excluding the adapter, ADR 0020); (3) the infrastructure flakes found in storage/email tests were test bugs, not product defects.
-* This is evidence for review, not a certification. An independent security review is required before release.
+* This is evidence for review, not a certification. Four independent AI review sessions have read the code (see the review section below); a human or third-party audit is still recommended before production use.
 
 ## Independent review (2026-11-28)
 Four reviewers, each a fresh AI agent session with no knowledge of the implementation work, read the code read-only in parallel (HTTP core; CLI and MCP; authentication, OIDC, e-mail and storage; data adapters, supply chain and CI), looking for exploitable weaknesses and checking the claims in this document. **This is not a human or third-party audit.** No critical or high finding was reported. The medium and low findings were checked against the code and fixed with tests where they were real: slow request bodies pinning in-flight slots (`body_read_timeout`), missing HTTP/2 time limits, `.`/`..` in wildcard captures, a password-verification timing oracle for over-long passwords, `/0` trusted proxies, `Access` failing open on empty lists, JWKS cache expiry, per-peer realtime caps, `/readyz` amplification, Redis `fail_open` on invalidations, cleartext credentials (Redis, OTLP), queue job timeouts and panic isolation, Postgres production TLS, exec-deadline and process-group handling in the MCP server, fail-open redaction, and credential leakage through `Debug`. What remains is listed in the table above and in `docs/verification-status.md`.

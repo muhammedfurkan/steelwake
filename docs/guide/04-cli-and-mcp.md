@@ -5,7 +5,7 @@ stable exit codes), `--quiet`, `--dry-run` and `--project DIR`.
 
 | Command | What it does |
 |---|---|
-| `steelwake new NAME [--template minimal\|modular] [--steelwake-path DIR]` | Creates a project. Refuses to overwrite files without `--force`; never follows symlinks. `--steelwake-path` is required until Steelwake is published. |
+| `steelwake new NAME [--template minimal\|modular] [--steelwake-path DIR]` | Creates a project. Refuses to overwrite files without `--force`; never follows symlinks. Generated projects depend on the published crates (this tool's `major.minor`); `--steelwake-path` points them at a Steelwake checkout instead. |
 | `steelwake make module NAME` | Adds `src/modules/NAME.rs` and registers it in the marked block of `src/modules/mod.rs`; refuses to touch lines it did not write. |
 | `steelwake routes`, `steelwake modules`, `steelwake check` | Inspect/validate the declared app **without starting it**. They do compile and run the project's code (like `cargo run`: build scripts, proc macros, its `main`) without `--trust`, and say so on stderr; only `manifest generate` asks for the flag. |
 | `steelwake doctor [--no-build]` | Toolchain, project and configuration checks; compiles and runs the project's `check` unless `--no-build`. |

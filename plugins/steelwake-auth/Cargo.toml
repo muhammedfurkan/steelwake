@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
 # The tests use throwaway key pairs (tests/fixtures); they are not shipped in a package.

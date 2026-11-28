@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+# Not released in 0.1.0: its dependency tree contains RUSTSEC-2026-0459 (docs/adr/0020-optional-adapters.md). The crates.io name is only a placeholder.
+publish = false
 authors.workspace = true
 
 [dependencies]

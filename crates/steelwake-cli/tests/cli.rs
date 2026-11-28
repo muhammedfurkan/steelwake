@@ -114,20 +114,39 @@ fn help_version_and_bad_arguments() {
 }
 
 #[test]
-fn new_requires_the_steelwake_path_and_a_valid_name_with_stable_error_envelopes() {
+fn new_defaults_to_the_published_crates_and_validates_names_with_stable_error_envelopes() {
+    let published_dir = tempfile::tempdir().unwrap();
+    let pd = published_dir.path().to_str().unwrap();
+    // Without --steelwake-path the project depends on the crates.io release with this tool's major.minor.
+    let published = run(&["new", "app", "--dir", pd, "--format", "json"]);
+    assert_eq!(code(&published), 0, "{published:?}");
+    let manifest = std::fs::read_to_string(published_dir.path().join("app/Cargo.toml")).unwrap();
+    let requirement = {
+        let mut parts = env!("CARGO_PKG_VERSION").split('.');
+        format!("{}.{}", parts.next().unwrap(), parts.next().unwrap())
+    };
+    assert!(
+        manifest.contains(&format!(
+            "steelwake = {{ version = \"{requirement}\", features = [\"server\"] }}"
+        )),
+        "{manifest}"
+    );
+    assert!(
+        manifest.contains(&format!(
+            "steelwake-testing = {{ version = \"{requirement}\" }}"
+        )),
+        "{manifest}"
+    );
+    assert!(
+        !manifest.contains("crates/steelwake"),
+        "no checkout path leaks into the manifest: {manifest}"
+    );
+    let again = run(&["new", "app", "--dir", pd, "--format", "json"]);
+    assert_eq!(code(&again), 1, "a second run refuses to overwrite");
+    assert_eq!(json(&again)["error"]["code"], "SWKC-105");
+
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().to_str().unwrap();
-    let missing = run(&["new", "app", "--dir", d, "--format", "json"]);
-    assert_eq!(code(&missing), 2);
-    let envelope = json(&missing);
-    assert_eq!(envelope["ok"], false);
-    assert_eq!(envelope["command"], "new");
-    assert_eq!(envelope["error"]["code"], "SWKC-101");
-    assert!(
-        !String::from_utf8_lossy(&missing.stderr).is_empty(),
-        "diagnostics go to stderr"
-    );
-
     let root = workspace();
     let r = root.to_str().unwrap();
     for bad in ["../escape", "Bad", "a/b", "fn", "1x", "ünï", "std"] {

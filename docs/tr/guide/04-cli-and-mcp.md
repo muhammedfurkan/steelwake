@@ -5,7 +5,7 @@
 
 | Komut | Ne yapar |
 |---|---|
-| `steelwake new NAME [--template minimal\|modular] [--steelwake-path DIR]` | Bir proje oluşturur. `--force` olmadan dosyaların üzerine yazmayı reddeder; symlink'leri asla izlemez. Steelwake yayımlanana kadar `--steelwake-path` zorunludur. |
+| `steelwake new NAME [--template minimal\|modular] [--steelwake-path DIR]` | Bir proje oluşturur. `--force` olmadan dosyaların üzerine yazmayı reddeder; symlink'leri asla izlemez. Üretilen projeler yayımlanmış crate'lere bağlanır (bu aracın `major.minor` sürümü); `--steelwake-path` onları bir Steelwake checkout'una yönlendirir. |
 | `steelwake make module NAME` | `src/modules/NAME.rs` dosyasını ekler ve `src/modules/mod.rs` içindeki işaretli bloğa kaydeder; kendi yazmadığı satırlara dokunmayı reddeder. |
 | `steelwake routes`, `steelwake modules`, `steelwake check` | Bildirilen uygulamayı **başlatmadan** inceler/doğrular. `--trust` olmadan da projenin kodunu derleyip çalıştırırlar (`cargo run` gibi: build script'leri, proc macro'lar, `main`) ve bunu stderr'e yazarlar; bayrağı yalnızca `manifest generate` ister. |
 | `steelwake doctor [--no-build]` | Toolchain, proje ve yapılandırma kontrolleri; `--no-build` verilmezse projenin `check` komutunu derleyip çalıştırır. |
