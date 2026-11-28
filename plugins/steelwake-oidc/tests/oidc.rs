@@ -195,6 +195,14 @@ fn configuration_is_validated_and_secrets_are_redacted() {
         ("ttl too short", Box::new(|c| c.pending_ttl_secs = 5)),
         ("ttl too long", Box::new(|c| c.pending_ttl_secs = 7200)),
         ("zero pending", Box::new(|c| c.max_pending = 0)),
+        (
+            "jwks max age too short",
+            Box::new(|c| c.jwks_max_age_secs = 5),
+        ),
+        (
+            "jwks max age too long",
+            Box::new(|c| c.jwks_max_age_secs = 7 * 86_400),
+        ),
         ("timeout too short", Box::new(|c| c.http_timeout_ms = 10)),
         (
             "response limit too small",
@@ -940,6 +948,44 @@ async fn key_rotation_is_followed_but_refreshes_are_rate_limited() {
         assert!(env.login().await.is_err());
     }
     assert_eq!(env.idp.hits("jwks"), 5);
+}
+
+#[tokio::test]
+async fn a_cached_jwks_expires_after_its_maximum_age() {
+    let env = env_with(None, |c| {
+        c.jwks_max_age_secs = 3600;
+        c.jwks_min_refresh_secs = 100_000;
+    })
+    .await;
+    env.login().await.unwrap();
+    env.login().await.unwrap();
+    assert_eq!(env.idp.hits("jwks"), 1, "the cache is used while fresh");
+    // The provider replaces key-1 by key-2. Only the maximum age can make the cache refetch here (the minimum refresh
+    // interval for unknown kids is set far away), so a revoked key cannot stay trusted for as long as the process runs.
+    *env.idp.keys.lock().unwrap() = vec![TestKey::ec("key-2")];
+    env.oidc.age_caches(Duration::from_secs(3601));
+    env.login().await.unwrap();
+    assert_eq!(env.idp.hits("jwks"), 2, "a stale JWKS is fetched again");
+}
+
+#[tokio::test]
+async fn a_changed_jwks_uri_drops_the_cached_keys() {
+    let env = env_with(None, |c| {
+        c.jwks_max_age_secs = 86_400;
+        c.jwks_min_refresh_secs = 100_000;
+    })
+    .await;
+    env.login().await.unwrap();
+    assert_eq!(env.idp.hits("jwks"), 1);
+    // The provider moves its JWKS and rotates; rediscovery (forced by ageing) reports the new URI. The cache is far younger
+    // than its maximum age and the minimum refresh interval is far away, so only the URI change can trigger the refetch.
+    *env.idp.keys.lock().unwrap() = vec![TestKey::ec("key-2")];
+    let moved = format!("{}/jwks-v2", env.idp.issuer);
+    env.idp
+        .edit_discovery(move |d| d["jwks_uri"] = json!(moved.clone()));
+    env.oidc.age_caches(Duration::from_secs(3601));
+    env.login().await.unwrap();
+    assert_eq!(env.idp.hits("jwks"), 2);
 }
 
 #[tokio::test]

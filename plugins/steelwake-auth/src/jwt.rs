@@ -412,12 +412,15 @@ impl JwtVerifier {
     /// Atomically replaces the accepted keys (key rotation without a restart). In-flight verifications finish with the old set.
     ///
     /// # Errors
-    /// `SWK-E004` if a key's algorithm is not allowed; the old set stays in place.
+    /// `SWK-E004` if a key's algorithm is not allowed; the old set stays in place. `500` if the key lock is
+    /// poisoned (a thread panicked while holding it): nothing was replaced, so the caller must not assume the
+    /// rotation happened.
     pub fn replace_keys(&self, keys: KeySet) -> Result<()> {
         check_keys(&self.config, &keys)?;
-        if let Ok(mut slot) = self.keys.write() {
-            *slot = Arc::new(keys);
-        }
+        let mut slot = self.keys.write().map_err(|_| {
+            AppError::internal("the JWT key set lock is poisoned; keys not replaced")
+        })?;
+        *slot = Arc::new(keys);
         Ok(())
     }
 
@@ -774,5 +777,43 @@ impl JwtIssuer {
             token_id: jti.clone(),
             expires_at,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)] // test code: failing loudly is the point
+
+    use std::sync::Arc;
+
+    use super::*;
+
+    const SECRET: &[u8] = b"test-only-secret-0123456789abcdef-0123456789";
+
+    fn verifier() -> JwtVerifier {
+        let key = VerificationKey::hmac("k1", JwtAlgorithm::Hs256, SECRET).unwrap();
+        JwtVerifier::new(
+            JwtConfig::new(
+                "https://auth.example.test",
+                &["api"],
+                &[JwtAlgorithm::Hs256],
+            ),
+            KeySet::new().with(key).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replace_keys_reports_a_poisoned_lock_instead_of_pretending_to_rotate() {
+        let verifier = Arc::new(verifier());
+        let poisoner = Arc::clone(&verifier);
+        let joined = std::thread::spawn(move || {
+            let _guard = poisoner.keys.write().unwrap();
+            panic!("poison the key lock");
+        })
+        .join();
+        assert!(joined.is_err());
+        let error = verifier.replace_keys(KeySet::new()).unwrap_err();
+        assert_eq!(error.status().as_u16(), 500);
     }
 }

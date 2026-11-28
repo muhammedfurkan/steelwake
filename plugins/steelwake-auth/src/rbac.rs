@@ -8,8 +8,16 @@ use crate::jwt::JwtVerifier;
 use crate::principal::Principal;
 use crate::{CHALLENGE, CHALLENGE_INVALID_REQUEST, CHALLENGE_INVALID_TOKEN};
 
-/// What a route demands of the caller. Every listed condition must hold (they are `AND`ed); an empty
-/// `Access` means "any authenticated caller".
+/// What a route demands of the caller. Every listed condition must hold (they are `AND`ed); an `Access`
+/// with no conditions at all means "any authenticated caller".
+///
+/// Fails closed:
+/// * `any_role(&[])` / `any_scope(&[])` (an empty "at least one of" list, typically a configuration that
+///   loaded nothing) can never be satisfied, so every caller is denied. It is **not** "any authenticated caller";
+///   use [`Access::authenticated`] for that.
+/// * Calling a builder method again adds to the earlier list instead of replacing it: `any_role(&["a"]).any_role(&["b"])`
+///   means "`a` or `b`", `all_scopes(&["x"]).all_scopes(&["y"])` means "`x` and `y`". An empty call adds nothing.
+/// * `all_roles(&[])` / `all_scopes(&[])` add no requirement.
 ///
 /// ```
 /// use steelwake_auth::Access;
@@ -18,14 +26,19 @@ use crate::{CHALLENGE, CHALLENGE_INVALID_REQUEST, CHALLENGE_INVALID_TOKEN};
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Access {
-    any_roles: Vec<String>,
+    // `None`: no "any of" condition. `Some(empty)`: asked for, never satisfiable.
+    any_roles: Option<Vec<String>>,
     all_roles: Vec<String>,
-    any_scopes: Vec<String>,
+    any_scopes: Option<Vec<String>>,
     all_scopes: Vec<String>,
 }
 
-fn owned(items: &[&str]) -> Vec<String> {
-    items.iter().map(|i| (*i).to_owned()).collect()
+fn extend(list: &mut Vec<String>, items: &[&str]) {
+    list.extend(items.iter().map(|i| (*i).to_owned()));
+}
+
+fn any_of(list: Option<&Vec<String>>, has: impl Fn(&str) -> bool) -> bool {
+    list.is_none_or(|items| items.iter().any(|i| has(i)))
 }
 
 impl Access {
@@ -34,40 +47,41 @@ impl Access {
         Self::default()
     }
 
-    /// The caller has at least one of `roles`.
+    /// The caller has at least one of `roles` (added to any earlier `any_role` list). Never satisfied while the
+    /// list is empty.
     #[must_use]
     pub fn any_role(mut self, roles: &[&str]) -> Self {
-        self.any_roles = owned(roles);
+        extend(self.any_roles.get_or_insert_default(), roles);
         self
     }
 
-    /// The caller has every one of `roles`.
+    /// The caller has every one of `roles` (added to any earlier `all_roles` list).
     #[must_use]
     pub fn all_roles(mut self, roles: &[&str]) -> Self {
-        self.all_roles = owned(roles);
+        extend(&mut self.all_roles, roles);
         self
     }
 
-    /// The caller has at least one of `scopes`.
+    /// The caller has at least one of `scopes` (added to any earlier `any_scope` list). Never satisfied while
+    /// the list is empty.
     #[must_use]
     pub fn any_scope(mut self, scopes: &[&str]) -> Self {
-        self.any_scopes = owned(scopes);
+        extend(self.any_scopes.get_or_insert_default(), scopes);
         self
     }
 
-    /// The caller has every one of `scopes`.
+    /// The caller has every one of `scopes` (added to any earlier `all_scopes` list).
     #[must_use]
     pub fn all_scopes(mut self, scopes: &[&str]) -> Self {
-        self.all_scopes = owned(scopes);
+        extend(&mut self.all_scopes, scopes);
         self
     }
 
     /// Whether `principal` satisfies this requirement.
     pub fn allows(&self, principal: &Principal) -> bool {
-        (self.any_roles.is_empty() || self.any_roles.iter().any(|r| principal.has_role(r)))
+        any_of(self.any_roles.as_ref(), |r| principal.has_role(r))
             && self.all_roles.iter().all(|r| principal.has_role(r))
-            && (self.any_scopes.is_empty()
-                || self.any_scopes.iter().any(|s| principal.has_scope(s)))
+            && any_of(self.any_scopes.as_ref(), |s| principal.has_scope(s))
             && self.all_scopes.iter().all(|s| principal.has_scope(s))
     }
 }

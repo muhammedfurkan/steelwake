@@ -4,9 +4,14 @@
 //! * Memory/time/parallelism are validated (OWASP floor: 19 MiB, 2 passes, 1 lane) and capped.
 //! * Hashing runs on the blocking pool behind a semaphore, so a burst of logins cannot starve the runtime
 //!   or exhaust memory; a caller that cannot get a slot within `queue_timeout_ms` gets `503`, not a hang.
-//! * Passwords longer than `max_len` are refused **before** hashing (a 10 MB "password" must not cost CPU).
+//! * [`Passwords::hash`] refuses passwords longer than `max_len` **before** hashing (a 10 MB "password" must not cost
+//!   CPU). [`Passwords::verify`] never accepts one but still does a full verification (of its first `max_len` bytes)
+//!   so the response time does not tell an attacker whether the account exists.
 //! * [`Passwords::needs_rehash`] tells you when a stored hash is weaker than the current settings.
-//! * [`Passwords::verify_dummy`] burns the same work for an unknown user (timing equalisation).
+//! * [`Passwords::verify_dummy`] burns the same work for an unknown user (timing equalisation). It uses the
+//!   **current** settings while `verify` uses the settings stored in each hash, so the two cost the same only for
+//!   hashes that are not older than the current settings; rehash after login ([`Passwords::needs_rehash`]) and
+//!   keep an old-parameter hash population small when you change the cost.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -218,15 +223,14 @@ impl Passwords {
 
     /// Checks `password` against a stored PHC hash. A wrong password is `Ok(false)`.
     ///
-    /// A password longer than `max_len` is `Ok(false)` without any hashing. A stored hash that is not Argon2id,
-    /// or whose cost parameters exceed this crate's caps, is an error (`500`), never a silent pass.
+    /// A password longer than `max_len` is always `Ok(false)`, but it is verified (its first `max_len` bytes
+    /// against the stored hash, with the stored hash's cost) before the answer is discarded, so it takes as long
+    /// as any other wrong password. A stored hash that is not Argon2id, or whose cost parameters exceed this
+    /// crate's caps, is an error (`500`), never a silent pass.
     ///
     /// # Errors
     /// `503` when the queue is full; `500` for a malformed or over-cost stored hash.
     pub async fn verify(&self, password: &str, stored: &str) -> Result<bool> {
-        if password.len() > self.config.max_len {
-            return Ok(false);
-        }
         let parsed = PasswordHash::new(stored)
             .map_err(|_| AppError::internal("stored password hash is malformed"))?;
         if parsed.algorithm.as_str() != "argon2id" {
@@ -247,18 +251,23 @@ impl Passwords {
                 "stored password hash cost exceeds the allowed caps",
             ));
         }
+        // Over-long input is verified like any other (cut to `max_len` so a huge body is not copied) and then
+        // refused: an early `Ok(false)` would be a timing oracle for "this account exists".
+        let over_long = password.len() > self.config.max_len;
         let stored = stored.to_owned();
-        let password = password.to_owned();
-        self.run(move || {
-            let parsed = PasswordHash::new(&stored)
-                .map_err(|_| AppError::internal("stored password hash is malformed"))?;
-            match Argon2::default().verify_password(password.as_bytes(), &parsed) {
-                Ok(()) => Ok(true),
-                Err(argon2::password_hash::Error::Password) => Ok(false),
-                Err(_) => Err(AppError::internal("password verification failed")),
-            }
-        })
-        .await
+        let password = password.as_bytes()[..password.len().min(self.config.max_len)].to_vec();
+        let matched = self
+            .run(move || {
+                let parsed = PasswordHash::new(&stored)
+                    .map_err(|_| AppError::internal("stored password hash is malformed"))?;
+                match Argon2::default().verify_password(&password, &parsed) {
+                    Ok(()) => Ok(true),
+                    Err(argon2::password_hash::Error::Password) => Ok(false),
+                    Err(_) => Err(AppError::internal("password verification failed")),
+                }
+            })
+            .await?;
+        Ok(matched && !over_long)
     }
 
     /// Whether `stored` was made with weaker settings than the current ones (or is not Argon2id): rehash after a
@@ -280,6 +289,9 @@ impl Passwords {
 
     /// Spends the same work as a real verification, for the "user not found" branch of a login, so response time
     /// does not reveal which accounts exist. The result is always `false`.
+    ///
+    /// It hashes with the **current** settings; [`Passwords::verify`] uses the settings stored in the hash, so a
+    /// not-yet-rehashed hash made with weaker settings answers faster than this. Rehash after login to close that gap.
     ///
     /// # Errors
     /// As [`Passwords::verify`].

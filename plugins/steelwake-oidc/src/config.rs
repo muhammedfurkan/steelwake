@@ -59,6 +59,9 @@ const fn default_bytes() -> usize {
 const fn default_refresh() -> u64 {
     30
 }
+const fn default_jwks_max_age() -> u64 {
+    3600
+}
 
 /// Relying-party settings. Unknown keys are rejected when loaded through strict configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -107,6 +110,11 @@ pub struct OidcConfig {
     /// Minimum seconds between JWKS refreshes triggered by an unknown key ID (default 30).
     #[serde(default = "default_refresh")]
     pub jwks_min_refresh_secs: u64,
+    /// How long a fetched JWKS is trusted before it is fetched again, in seconds (60 s – 1 day, default 1 hour). A key the
+    /// provider has revoked stops being accepted at the latest after this long. The cache is also dropped whenever
+    /// rediscovery reports a different `jwks_uri`.
+    #[serde(default = "default_jwks_max_age")]
+    pub jwks_max_age_secs: u64,
     /// PEM file with the CA certificate(s) that sign the provider's certificate (a private CA). Default: the system trust store.
     #[serde(default)]
     pub root_ca_file: Option<String>,
@@ -134,6 +142,7 @@ impl OidcConfig {
             max_response_bytes: default_bytes(),
             extra_endpoint_hosts: Vec::new(),
             jwks_min_refresh_secs: default_refresh(),
+            jwks_max_age_secs: default_jwks_max_age(),
             root_ca_file: None,
         }
     }
@@ -149,6 +158,10 @@ impl OidcConfig {
     ///
     /// # Errors
     /// `SWK-E004` naming each offending field (never its value).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat list of independent field checks; splitting it would scatter them"
+    )]
     pub fn validate(&self) -> Result<()> {
         let mut issues = Vec::new();
         let mut bad = |path: &str, message: &'static str| {
@@ -229,6 +242,9 @@ impl OidcConfig {
         }
         if !(1024..=4 * 1024 * 1024).contains(&self.max_response_bytes) {
             bad("max_response_bytes", "must be between 1 KiB and 4 MiB");
+        }
+        if !(60..=86_400).contains(&self.jwks_max_age_secs) {
+            bad("jwks_max_age_secs", "must be between 60 seconds and 1 day");
         }
         if self
             .extra_endpoint_hosts
