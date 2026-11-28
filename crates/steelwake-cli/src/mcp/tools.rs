@@ -7,12 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use steelwake::manifest::{Freshness, Manifest, page_values};
 use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 use super::docs;
 use super::sandbox::{self, Redactor};
@@ -27,6 +29,8 @@ const PAGE_BYTES: usize = 40 * 1024;
 /// Tail kept per output stream of a command.
 const EXEC_STREAM_CAP: usize = 12 * 1024;
 const LIST_CAP: usize = 100;
+/// Read tools (and `generate_module`) that may occupy the blocking pool at once.
+pub(crate) const READ_SLOTS: usize = 4;
 
 /// Everything a tool needs, shared by all requests.
 pub(crate) struct Ctx {
@@ -37,6 +41,11 @@ pub(crate) struct Ctx {
     pub(crate) exec_timeout: Duration,
     pub(crate) redactor: Redactor,
     pub(crate) exec_lock: Semaphore,
+    /// Serialises the tools that change files, so two `generate_module` calls cannot interleave their read-modify-write.
+    pub(crate) write_lock: Mutex<()>,
+    /// Bounds the blocking threads read tools can hold. A permit travels into the blocking closure and is released only
+    /// when that work really ends, so calls that timed out cannot pile up threads.
+    pub(crate) read_slots: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,24 +330,47 @@ pub(crate) async fn call(ctx: &Arc<Ctx>, name: &'static str, args: Value) -> Out
         _ => {}
     }
     let ctx = Arc::clone(ctx);
-    let task = tokio::task::spawn_blocking(move || -> Handled {
-        match name {
-            "get_project_context" => get_project_context(&ctx),
-            "list_modules" => paged("modules", to_values(&manifest(&ctx)?.modules), &args),
-            "inspect_module" => inspect_module(&ctx, &args),
-            "list_routes" => list_routes(&ctx, &args),
-            "get_schema" => get_schema(&ctx, &args),
-            "get_dependencies" => get_dependencies(&ctx, &args),
-            "get_diagnostics" => get_diagnostics(&ctx, &args),
-            "get_documentation" => get_documentation(&ctx, &args),
-            "generate_module" => generate_module(&ctx, &args),
-            _ => Err(Outcome::err("SWKM-001", "tool has no handler")),
+    let slots = Arc::clone(&ctx.read_slots);
+    // Set when this call ends for any reason (deadline, cancellation, shutdown) so the blocking work stops early.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
+    let work_cancel = Arc::clone(&cancel);
+    let work = async move {
+        let Ok(permit) = slots.acquire_owned().await else {
+            return Outcome::err("SWKM-001", "the tool pool is closed");
+        };
+        let task = tokio::task::spawn_blocking(move || -> Handled {
+            let _permit = permit;
+            let cancel = work_cancel.as_ref();
+            match name {
+                "get_project_context" => get_project_context(&ctx, cancel),
+                "list_modules" => paged("modules", to_values(&manifest(&ctx)?.modules), &args),
+                "inspect_module" => inspect_module(&ctx, &args),
+                "list_routes" => list_routes(&ctx, &args),
+                "get_schema" => get_schema(&ctx, &args),
+                "get_dependencies" => get_dependencies(&ctx, &args),
+                "get_diagnostics" => get_diagnostics(&ctx, &args, cancel),
+                "get_documentation" => get_documentation(&ctx, &args),
+                "generate_module" => generate_module(&ctx, &args),
+                _ => Err(Outcome::err("SWKM-001", "tool has no handler")),
+            }
+        });
+        match task.await {
+            Ok(result) => finish(result),
+            Err(_) => Outcome::err("SWKM-003", "the tool panicked"),
         }
-    });
-    match tokio::time::timeout(Duration::from_secs(20), task).await {
-        Ok(Ok(result)) => finish(result),
-        Ok(Err(_)) => Outcome::err("SWKM-003", "the tool panicked"),
-        Err(_) => Outcome::err("SWKM-004", "the tool exceeded its 20 second deadline"),
+    };
+    timeout(Duration::from_secs(20), work)
+        .await
+        .unwrap_or_else(|_| Outcome::err("SWKM-004", "the tool exceeded its 20 second deadline"))
+}
+
+/// Raises the flag when dropped.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -349,7 +381,7 @@ fn finish(result: Handled) -> Outcome {
     }
 }
 
-fn get_project_context(ctx: &Ctx) -> Handled {
+fn get_project_context(ctx: &Ctx, cancel: &AtomicBool) -> Handled {
     let permissions = json!({"write": ctx.allow_write, "exec": ctx.allow_exec});
     let conventions = json!([
         "Declare the app in src/lib.rs (app()); src/main.rs only calls steelwake::cli::run.",
@@ -362,7 +394,7 @@ fn get_project_context(ctx: &Ctx) -> Handled {
         .filter(|t| t.enabled(ctx))
         .map(|t| t.name)
         .collect();
-    match agent::show(&ctx.root, None, None, None) {
+    match agent::show(&ctx.root, None, None, None, cancel) {
         Ok(Value::Object(mut summary)) => {
             summary.insert("permissions".into(), permissions);
             summary.insert("conventions".into(), conventions);
@@ -601,7 +633,7 @@ fn diagnostic(
     item
 }
 
-fn get_diagnostics(ctx: &Ctx, args: &Value) -> Handled {
+fn get_diagnostics(ctx: &Ctx, args: &Value, cancel: &AtomicBool) -> Handled {
     let mut items: Vec<Value> = Vec::new();
     match agent::read_stored(&ctx.root) {
         Err(e) if e.code == "SWKC-211" => items.push(diagnostic(
@@ -621,7 +653,7 @@ fn get_diagnostics(ctx: &Ctx, args: &Value) -> Handled {
             Some("Regenerate with `steelwake manifest generate --trust`."),
         )),
         Ok(m) => {
-            let current = agent::source_fingerprint(&ctx.root).ok();
+            let current = agent::source_fingerprint(&ctx.root, cancel).ok();
             if let Freshness::Stale(reasons) = m.freshness(current.as_deref()) {
                 items.push(diagnostic(
                     "MAN-S001",
@@ -706,6 +738,11 @@ fn get_documentation(ctx: &Ctx, args: &Value) -> Handled {
 fn generate_module(ctx: &Ctx, args: &Value) -> Handled {
     let name = args["name"].as_str().unwrap_or_default();
     let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
+    // Plan and apply under one lock: a second call must plan against the registry the first one wrote.
+    let _writing = ctx
+        .write_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let plan = make::plan_module(&ctx.root, name).map_err(cli_err)?;
     if !dry_run {
         make::apply(&ctx.root, &plan).map_err(cli_err)?;

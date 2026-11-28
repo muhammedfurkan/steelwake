@@ -3,11 +3,14 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
+use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::{Instant, timeout, timeout_at};
 
 /// Resolves a project-relative path, refusing absolute paths, `..`, and anything whose real location
 /// (after following symlinks) is outside `root`. `root` must already be canonical.
@@ -33,14 +36,22 @@ pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> 
     }
 }
 
-const SECRET_NAME_PARTS: [&str; 7] = [
+const SECRET_NAME_PARTS: [&str; 15] = [
     "KEY",
     "TOKEN",
     "SECRET",
-    "PASSWORD",
-    "PASSWD",
+    "PASS", // PASSWORD, PASSWD, PASSPHRASE
     "CREDENTIAL",
     "COOKIE",
+    "AUTH",
+    "SESSION",
+    "PRIVATE",
+    "DSN",
+    "DATABASE_URL",
+    "CONNECTION_STRING",
+    "JWT",
+    "BEARER",
+    "SIGNATURE",
 ];
 const MIN_SECRET_LEN: usize = 6;
 
@@ -76,6 +87,7 @@ impl Redactor {
                 text.strip_prefix(r"\\?\")
                     .map_or(text.clone(), str::to_owned)
             }),
+            // A one to three character HOME (`/`, `/h`) says nothing and replacing it would mangle unrelated text.
             home: std::env::var("HOME").ok().filter(|h| h.len() > 3),
         }
     }
@@ -102,6 +114,23 @@ impl Redactor {
             out = out.replace(home.as_str(), "~");
         }
         out
+    }
+
+    /// Redacts every string (and object key) of `value`. Redacting the values *before* serialisation means a secret
+    /// that JSON would escape (quotes, backslashes, newlines) is still matched, and the result is valid JSON by construction.
+    pub(crate) fn apply_value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.apply(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|v| self.apply_value(v)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, v)| (self.apply(k), self.apply_value(v)))
+                    .collect::<Map<String, Value>>(),
+            ),
+            other => other.clone(),
+        }
     }
 }
 
@@ -186,29 +215,83 @@ fn group_kill_args(pid: u32) -> [String; 4] {
     ]
 }
 
-/// Kills the child's whole process group unless disarmed; runs when the owning future is dropped
-/// (cancellation, timeout, shutdown), so `cargo test` never leaves its test binary behind.
+/// Absolute path of `kill`, looked up once in the system directories only (never through `PATH`, so a relative or
+/// attacker-controlled entry cannot substitute it).
+#[cfg(unix)]
+fn kill_program() -> Option<&'static Path> {
+    static KILL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    KILL.get_or_init(|| {
+        ["/bin/kill", "/usr/bin/kill"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    })
+    .as_deref()
+}
+
+/// Absolute path of `cargo`, resolved once from the server's own `PATH`. Relative and empty entries are skipped: the
+/// child runs with the project as its working directory, so `.` on `PATH` would let the project provide its own `cargo`.
+fn cargo_program() -> Option<&'static Path> {
+    static CARGO: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CARGO
+        .get_or_init(|| {
+            let names: &[&str] = if cfg!(windows) {
+                &["cargo.exe"]
+            } else {
+                &["cargo"]
+            };
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .filter(|dir| dir.is_absolute())
+                .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+                .find(|candidate| candidate.is_file())
+        })
+        .as_deref()
+}
+
+/// Kills the child's whole process group when it goes out of scope; runs when the owning future is dropped
+/// (cancellation, timeout, shutdown) and at the end of a normal run, so `cargo test` never leaves its test binary
+/// (or anything that binary started in the same group) behind.
 struct GroupKiller(Option<u32>);
 
 impl GroupKiller {
-    fn disarm(&mut self) {
-        self.0 = None;
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take() {
+            match kill_program() {
+                Some(kill) => {
+                    let _ = std::process::Command::new(kill)
+                        .args(group_kill_args(pid))
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                None => super::log("cannot kill a process group: no `kill` in /bin or /usr/bin"),
+            }
+        }
     }
 }
 
 impl Drop for GroupKiller {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.take() {
-            let _ = std::process::Command::new("kill")
-                .args(group_kill_args(pid))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        self.kill();
     }
 }
+
+/// Aborts the pipe-reader task when the owning future is dropped, so a cancelled call leaks no task.
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How long the pipes may stay open after the command itself has exited.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// How long the readers get to see end-of-file once the process group has been killed.
+const KILL_GRACE: Duration = Duration::from_millis(500);
 
 async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
     let mut kept: Vec<u8> = Vec::new();
@@ -243,7 +326,22 @@ pub(crate) async fn run_cargo(
     timeout: Duration,
     cap: usize,
 ) -> Result<ExecOutput, String> {
-    let mut command = Command::new("cargo");
+    let cargo = cargo_program()
+        .ok_or("could not start cargo: not found in an absolute `PATH` entry".to_owned())?;
+    run_command(cargo, root, args, timeout, cap).await
+}
+
+/// The deadline covers the whole call: waiting for the command, then draining its pipes. A descendant that kept the
+/// pipes open (or started its own session) cannot hold the call: after [`DRAIN_GRACE`] the process group is killed, the
+/// readers are given [`KILL_GRACE`] to finish and are then aborted.
+async fn run_command(
+    program: &Path,
+    root: &Path,
+    args: &[&str],
+    deadline: Duration,
+    cap: usize,
+) -> Result<ExecOutput, String> {
+    let mut command = Command::new(program);
     command
         .args(args)
         .current_dir(root)
@@ -266,29 +364,42 @@ pub(crate) async fn run_cargo(
     let mut killer = GroupKiller(child.id());
     let stdout = child.stdout.take().ok_or("no stdout pipe")?;
     let stderr = child.stderr.take().ok_or("no stderr pipe")?;
-    let out_task = tokio::spawn(read_tail(stdout, cap));
-    let err_task = tokio::spawn(read_tail(stderr, cap));
+    let mut readers: JoinHandle<_> =
+        tokio::spawn(async move { tokio::join!(read_tail(stdout, cap), read_tail(stderr, cap)) });
+    let _abort_readers = AbortOnDrop(readers.abort_handle());
 
-    let waited = tokio::time::timeout(timeout, child.wait()).await;
-    let (status, timed_out) = match waited {
-        Ok(Ok(status)) => {
-            killer.disarm();
-            (status.code(), false)
-        }
+    let limit = Instant::now() + deadline;
+    let (status, timed_out) = match timeout_at(limit, child.wait()).await {
+        Ok(Ok(status)) => (status.code(), false),
         Ok(Err(e)) => return Err(format!("waiting for cargo failed: {}", e.kind())),
         Err(_) => {
-            drop(killer); // kills the group
-            let _ = child.wait().await;
+            killer.kill();
+            let _ = timeout(DRAIN_GRACE, child.wait()).await;
             (None, true)
         }
     };
-    let (stdout, t1) = out_task.await.unwrap_or_default();
-    let (stderr, t2) = err_task.await.unwrap_or_default();
+
+    let drain_until = if timed_out {
+        Instant::now() + DRAIN_GRACE
+    } else {
+        limit.min(Instant::now() + DRAIN_GRACE)
+    };
+    let mut drained = timeout_at(drain_until, &mut readers).await.ok();
+    if drained.is_none() {
+        killer.kill();
+        drained = timeout(KILL_GRACE, &mut readers).await.ok();
+    }
+    // `None`: the pipes never closed (a process outside the group kept them); the readers are aborted on return.
+    let ((stdout, t1), (stderr, t2), leaked) = match drained {
+        Some(Ok((out, err))) => (out, err, false),
+        _ => ((Vec::new(), true), (Vec::new(), true), true),
+    };
+    drop(killer); // a normal exit also ends whatever is left in the group
     Ok(ExecOutput {
         status,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        truncated: t1 || t2,
+        truncated: t1 || t2 || leaked,
         timed_out,
     })
 }
@@ -305,6 +416,85 @@ mod tests {
         let args = group_kill_args(7);
         let dashes = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[dashes + 1], "-7");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_process_holding_the_pipes_cannot_hold_the_call() {
+        // Regression: the pipe drain after exit was unbounded, so `sleep` below hung the call for its full 60 seconds.
+        let dir = tempfile::tempdir().unwrap();
+        let script = "sleep 60 & echo $! > bg.pid; echo done";
+        let started = std::time::Instant::now();
+        let out = run_command(
+            Path::new("/bin/sh"),
+            dir.path(),
+            &["-c", script],
+            Duration::from_secs(30),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.status, Some(0));
+        assert!(!out.timed_out);
+        assert!(out.stdout.contains("done"), "{out:?}");
+        let pid: u32 = std::fs::read_to_string(dir.path().join("bg.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The group kill reaches the background process (it may linger as a zombie for a moment).
+        for _ in 0..50 {
+            let alive = std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !alive {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the background process survived");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_deadline_kills_a_command_and_still_returns_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let out = run_command(
+            Path::new("/bin/sh"),
+            dir.path(),
+            &["-c", "echo before; sleep 60"],
+            Duration::from_secs(1),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(out.timed_out);
+        assert_eq!(out.status, None);
+        assert!(out.stdout.contains("before"), "{out:?}");
+    }
+
+    #[test]
+    fn values_are_redacted_before_serialisation() {
+        let r = Redactor::with_secrets(&["a\"b\\c\nd-secret"]);
+        let value = json!({"k": ["x a\"b\\c\nd-secret y", 5, null], "a\"b\\c\nd-secret": true});
+        let redacted = r.apply_value(&value);
+        assert_eq!(
+            redacted,
+            json!({"k": ["x [REDACTED] y", 5, null], "[REDACTED]": true})
+        );
     }
 
     #[test]

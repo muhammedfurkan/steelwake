@@ -13,6 +13,7 @@ mod mcp;
 mod output;
 mod project;
 mod scaffold;
+mod signals;
 
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -271,6 +272,7 @@ async fn execute(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
         } => Ok(run_mcp(cli, *allow_write, *allow_exec, *exec_timeout_secs).await),
         Cmd::Check => {
             let project = project::locate(&cli.project)?;
+            announce_project_run(out, "check");
             let data = project.run_app_json(&["check"])?;
             Ok(out.success(name, &data, "the declared app is valid"))
         }
@@ -278,12 +280,21 @@ async fn execute(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
         Cmd::Generate { what } => run_generate(cli, out, what),
         Cmd::Dev { port, cargo_args } => {
             let project = project::locate(&cli.project)?;
+            announce_project_run(out, "dev");
             dev::run(project, *port, cargo_args.clone(), out).await?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Build { cargo_args } => cargo_passthrough("build", cli, cargo_args, out),
         Cmd::Test { cargo_args } => cargo_passthrough("test", cli, cargo_args, out),
     }
+}
+
+/// Only `manifest generate` asks for `--trust`, but these commands also compile and run the project (build scripts,
+/// proc macros, its `main`). Say so on stderr, once, before it happens.
+fn announce_project_run(out: Out, command: &str) {
+    out.note(&format!(
+        "steelwake {command}: compiling and running this project's code (cargo run); only use it on projects you trust"
+    ));
 }
 
 fn run_new(
@@ -350,6 +361,7 @@ fn run_make_module(cli: &Cli, out: Out, module: &str) -> Result<ExitCode, CliErr
 
 fn run_routes(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
     let project = project::locate(&cli.project)?;
+    announce_project_run(out, "routes");
     let data = project.run_app_json(&["routes"])?;
     let mut human = String::new();
     for route in data["routes"].as_array().into_iter().flatten() {
@@ -365,6 +377,7 @@ fn run_routes(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
 
 fn run_modules(cli: &Cli, out: Out) -> Result<ExitCode, CliError> {
     let project = project::locate(&cli.project)?;
+    announce_project_run(out, "modules");
     let descriptor = project.run_app_json(&["describe"])?;
     let data = json!({"modules": descriptor["modules"]});
     let human: Vec<String> = descriptor["modules"]
@@ -407,7 +420,13 @@ fn run_manifest(cli: &Cli, out: Out, what: &ManifestCmd) -> Result<ExitCode, Cli
             limit,
             cursor,
         } => {
-            let data = agent::show(&project.root, section.as_deref(), *limit, cursor.as_deref())?;
+            let data = agent::show(
+                &project.root,
+                section.as_deref(),
+                *limit,
+                cursor.as_deref(),
+                &agent::NOT_CANCELLED,
+            )?;
             let human = serde_json::to_string_pretty(&data).unwrap_or_default();
             Ok(out.success(name, &data, &human))
         }
@@ -441,6 +460,9 @@ async fn run_mcp(
 fn run_doctor(cli: &Cli, out: Out, no_build: bool) -> Result<ExitCode, CliError> {
     let name = command_name(&cli.command);
     let project = project::locate(&cli.project)?;
+    if !no_build {
+        announce_project_run(out, "doctor");
+    }
     let checks = doctor::run(&project, no_build);
     let failed = checks.iter().filter(|c| c["status"] == "fail").count();
     let human: Vec<String> = checks
@@ -474,6 +496,7 @@ fn run_doctor(cli: &Cli, out: Out, no_build: bool) -> Result<ExitCode, CliError>
 fn run_generate(cli: &Cli, out: Out, what: &GenerateCmd) -> Result<ExitCode, CliError> {
     let name = command_name(&cli.command);
     let project = project::locate(&cli.project)?;
+    announce_project_run(out, "generate");
     let document = project.run_app_json(&["openapi"])?;
     match what {
         GenerateCmd::Openapi { out: target } => match target {

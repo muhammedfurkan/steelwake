@@ -219,6 +219,22 @@ fn write_slow_tests(project: &Path) {
     .unwrap();
 }
 
+/// Compiles the project's tests once so a later deadline measures the command, not the compiler.
+#[cfg(unix)]
+fn warm_build(project: &Path) {
+    let warm = Command::new("cargo")
+        .args(["test", "--offline", "--no-run", "-q"])
+        .current_dir(project)
+        .env("CARGO_TARGET_DIR", shared_target())
+        .output()
+        .unwrap();
+    assert!(
+        warm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&warm.stderr)
+    );
+}
+
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     Command::new("kill")
@@ -1119,4 +1135,107 @@ fn a_bad_project_path_fails_on_stderr_and_keeps_stdout_empty() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("SWKC-001"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_descendant_holding_the_pipes_cannot_outlive_the_command_or_keep_the_lock() {
+    // Regression: after cargo exited, draining its pipes was unbounded, so a background process that inherited
+    // them hung run_tests forever and the exec permit (SWKM-060) was never released.
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), "mcp-p", "minimal");
+    std::fs::write(
+        p.join("tests/leak.rs"),
+        "#[test]\nfn leaker() {\n    let child = std::process::Command::new(\"sleep\").arg(\"120\").spawn().unwrap();\n    std::fs::write(\"leak.pid\", child.id().to_string()).unwrap();\n}\n",
+    )
+    .unwrap();
+    warm_build(&p);
+    let mut mcp = Mcp::start(&p, &["--allow-exec", "--exec-timeout-secs", "60"], &[]);
+    let started = Instant::now();
+    let result = mcp.tool("run_tests", json!({"filter": "leaker"}));
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!is_error(&result), "{result}");
+    let pid: u32 = std::fs::read_to_string(p.join("leak.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    wait_until(
+        "the leaked background process to be killed",
+        Duration::from_secs(10),
+        || !pid_alive(pid),
+    );
+    let next = mcp.tool("run_tests", json!({"filter": "no_such_test_name"}));
+    assert!(!is_error(&next), "the exec permit was released: {next}");
+    assert_eq!(data(&next)["passed"], true, "{next}");
+}
+
+#[cfg(unix)]
+#[test]
+fn termination_signals_stop_in_flight_commands_like_stdin_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), "mcp-q", "minimal");
+    write_slow_tests(&p);
+    warm_build(&p);
+    for signal in ["TERM", "HUP"] {
+        let _ = std::fs::remove_file(p.join("slow.pid"));
+        let mut mcp = Mcp::start(&p, &["--allow-exec"], &[]);
+        mcp.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run_tests", "arguments": {"filter": "slow_sleeper"}, "_meta": {VERSION_KEY: MODERN, CAPS_KEY: {}}}}));
+        let pid_file = p.join("slow.pid");
+        wait_until("the slow test to start", Duration::from_secs(120), || {
+            std::fs::read_to_string(&pid_file).is_ok_and(|t| !t.is_empty())
+        });
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid_alive(pid));
+        let sent = Command::new("kill")
+            .args([&format!("-{signal}"), &mcp.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        wait_until("the server to exit", Duration::from_secs(20), || {
+            matches!(mcp.child.try_wait(), Ok(Some(_)))
+        });
+        wait_until(
+            "the test process to be killed",
+            Duration::from_secs(20),
+            || !pid_alive(pid),
+        );
+    }
+}
+
+#[test]
+fn allow_exec_warns_on_stderr_that_it_is_not_a_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"warn-app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let serve = |flags: &[&str]| {
+        let out = steelwake_command()
+            .args(["--project", dir.path().to_str().unwrap(), "mcp", "serve"])
+            .args(flags)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.stdout.is_empty(),
+            "stdout is for protocol messages only"
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let exec = serve(&["--allow-exec"]);
+    assert!(exec.contains("WARNING"), "{exec}");
+    assert!(exec.contains("full privileges"), "{exec}");
+    assert!(exec.contains("not a sandbox"), "{exec}");
+    assert!(!serve(&[]).contains("WARNING"));
+    assert!(!serve(&["--allow-write"]).contains("WARNING"));
 }

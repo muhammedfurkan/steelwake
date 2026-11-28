@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const RUST_KEYWORDS: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
@@ -248,6 +249,9 @@ pub(crate) fn non_empty(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
 }
 
+/// Distinguishes the temp files of concurrent [`write_atomic`] calls in one process.
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
 /// Writes `contents` to `path` atomically (temp file in the same directory, then rename), after
 /// checking that no existing component of the parent chain below `root` is a symlink.
 pub(crate) fn write_atomic(
@@ -294,7 +298,12 @@ pub(crate) fn write_atomic(
         .file_name()
         .ok_or("path has no file name")?
         .to_string_lossy();
-    let temp = parent.join(format!(".{file_name}.steelwake-tmp-{}", std::process::id()));
+    // Process id plus a per-process counter: concurrent writers (threads of one process, or several processes) never share a temp file.
+    let temp = parent.join(format!(
+        ".{file_name}.steelwake-tmp-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| -> std::io::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -314,6 +323,39 @@ pub(crate) fn write_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_atomic_writes_to_one_file_do_not_collide() {
+        // Regression: the temp name was only per process, so two writers shared (and deleted) one temp file.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("f.rs"), "old").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        let body = format!("writer {t} round {i}");
+                        write_atomic(&root, &root.join("f.rs"), &body, true).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(
+            std::fs::read_to_string(root.join("f.rs"))
+                .unwrap()
+                .starts_with("writer")
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("steelwake-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 
     #[test]
     fn project_names() {
