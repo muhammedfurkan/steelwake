@@ -18,6 +18,8 @@ async fn next(stream: &mut Option<Signal>) {
 
 /// Resolves on SIGTERM, SIGHUP or SIGINT (Ctrl-C on other platforms). The handlers are installed when this is called,
 /// not when the future is first polled, so a signal that arrives early is not lost to the default action.
+// Off Unix there is nothing to install eagerly, so clippy suggests `async fn`; the Unix shape is the one that must stay.
+#[cfg_attr(not(unix), allow(clippy::manual_async_fn))]
 pub(crate) fn shutdown() -> impl Future<Output = ()> {
     #[cfg(unix)]
     let mut handlers = [
