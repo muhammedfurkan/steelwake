@@ -88,16 +88,37 @@ async fn input_size_is_bounded_before_any_work_is_done() {
         422
     );
     let hash = passwords.hash("long enough password").await.unwrap();
-    let started = Instant::now();
+    // An over-long password is still never accepted, even if its first `max_len` bytes are the real password.
     assert!(
         !passwords
             .verify(&"x".repeat(10_000_000), &hash)
             .await
             .unwrap()
     );
+    let exact = "p".repeat(256);
+    let hash = passwords.hash(&exact).await.unwrap();
+    assert!(passwords.verify(&exact, &hash).await.unwrap());
+    assert!(!passwords.verify(&format!("{exact}p"), &hash).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_over_long_password_costs_as_much_as_a_wrong_one_so_timing_does_not_leak() {
+    let passwords = Passwords::new(light()).unwrap();
+    let hash = passwords.hash("long enough password").await.unwrap();
+    // Best of a few runs: scheduler noise only ever adds time.
+    let mut wrong = Duration::MAX;
+    let mut over_long = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        assert!(!passwords.verify("another password", &hash).await.unwrap());
+        wrong = wrong.min(started.elapsed());
+        let started = Instant::now();
+        assert!(!passwords.verify(&"x".repeat(300), &hash).await.unwrap());
+        over_long = over_long.min(started.elapsed());
+    }
     assert!(
-        started.elapsed() < Duration::from_millis(100),
-        "oversized input must not be hashed"
+        over_long * 2 > wrong,
+        "an over-long password must burn comparable work: {over_long:?} vs {wrong:?}"
     );
 }
 

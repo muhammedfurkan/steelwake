@@ -378,7 +378,7 @@ impl Idp {
             .as_slice()
         {
             ["GET", "/.well-known/openid-configuration"] => self.discovery_reply().await,
-            ["GET", "/jwks"] => self.jwks_reply().await,
+            ["GET", "/jwks" | "/jwks-v2"] => self.jwks_reply().await,
             ["POST", "/token"] => {
                 self.token_reply(headers.get("authorization").cloned(), &body)
                     .await

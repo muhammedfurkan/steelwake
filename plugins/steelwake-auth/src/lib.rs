@@ -11,6 +11,20 @@
 //!
 //! There is no custom cryptography here: signatures come from `jsonwebtoken` (ring), password hashing from `argon2`.
 //! Not provided (yet): OAuth/OIDC, token revocation lists, refresh-token storage, rate limiting.
+//!
+//! Known limitations (see `docs/threat-model.md`):
+//! * **Rate limiting is yours.** Password hashing runs behind one process-wide gate ([`PasswordConfig::max_concurrent`],
+//!   [`PasswordConfig::queue_timeout_ms`]); sustained login attempts can make [`Passwords::hash`] and [`Passwords::verify`]
+//!   answer `503` for every caller, registration included. Limit login and registration routes at the proxy or in the application.
+//! * **No token-type separation, no revocation.** [`JwtIssuer`] sets no `typ`; a token is valid wherever its issuer and audience
+//!   are accepted, until `exp`. Use a separate key or audience per token purpose.
+//! * [`CsrfLayer`] checks only unsafe requests that carry cookies (by default).
+//!
+//! **Keep a regression test that sends a request through the HTTP/1 fast path.** Deny-by-default relies on [`install`]
+//! registering the `on_request` and `pre_parsing` hooks, which keep requests off the core's fast paths. A test that sends an
+//! unauthenticated and an authenticated request over a real socket (`TestServer`, not `TestClient`) to a route with no access
+//! rule, a `require` route and a `public` route fails if a core change ever lets a request bypass those hooks; see
+//! `tests/http.rs` in this crate for one.
 
 mod cookie;
 mod cors;

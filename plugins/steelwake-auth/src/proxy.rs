@@ -40,7 +40,10 @@ impl Cidr {
         let network: IpAddr = addr.parse().ok()?;
         let max = if network.is_ipv4() { 32 } else { 128 };
         let prefix = prefix.unwrap_or(max);
-        (prefix <= max).then_some(Self { network, prefix })
+        // A /0 range would trust every peer and hand X-Forwarded-For to the client.
+        (1..=max)
+            .contains(&prefix)
+            .then_some(Self { network, prefix })
     }
 
     fn contains(self, ip: IpAddr) -> bool {
@@ -86,17 +89,20 @@ impl TrustedProxies {
         Self::default()
     }
 
-    /// Parses addresses or CIDR ranges.
+    /// Parses addresses or CIDR ranges. A `/0` range (`0.0.0.0/0`, `::/0`) is refused: it would trust every peer and
+    /// make `X-Forwarded-For` fully client-controlled. List the real proxy addresses or networks instead.
     ///
     /// # Errors
-    /// `SWK-E004` naming the index of the first bad entry.
+    /// `SWK-E004` naming the index of the first bad entry (including a `/0` prefix).
     pub fn parse(entries: &[&str]) -> Result<Self> {
         let mut nets = Vec::with_capacity(entries.len());
         for (i, entry) in entries.iter().enumerate() {
             let Some(net) = Cidr::parse(entry) else {
                 return Err(AppError::from_code(
                     &codes::INVALID_CONFIG,
-                    format!("trusted proxy entry {i} is not an IP address or CIDR range"),
+                    format!(
+                        "trusted proxy entry {i} is not an IP address or a CIDR range with a prefix of at least /1"
+                    ),
                 ));
             };
             nets.push(net);

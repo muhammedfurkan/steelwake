@@ -20,6 +20,12 @@
 //! dynamic client registration, no JWE (encrypted ID tokens), no `private_key_jwt`/`client_secret_jwt`, no back-channel
 //! logout. The application owns its own session after `complete` returns (issue it with `steelwake-auth`).
 //!
+//! Known limitations: [`Oidc::begin`] is normally behind a public route, so a client that sends about 17 requests per second can
+//! keep `max_pending` full and real sign-ins then get `SWKOI-005`; **rate-limit the login-start route outside this crate**.
+//! Discovery and the JWKS fetch hold a lock across the network request and there is no stale-on-error: while the provider is slow
+//! or unreachable, sign-ins wait and then fail. A fetched JWKS is trusted for `jwks_max_age_secs` (default 1 hour) and dropped
+//! when rediscovery reports another `jwks_uri`.
+//!
 //! Tested against an in-process protocol double, **not** against a real provider (Google, Microsoft, Keycloak, …): their
 //! quirks (non-standard `iss`, `email_verified` as a string, extra endpoint hosts) are the application's to verify.
 
@@ -241,6 +247,8 @@ struct JwkSet {
 struct JwksCache {
     keys: Vec<Jwk>,
     fetched: Option<Instant>,
+    /// The `jwks_uri` the keys were fetched from.
+    uri: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -338,6 +346,21 @@ impl Oidc {
         if let Ok(mut pending) = self.inner.pending.lock() {
             for p in pending.values_mut() {
                 p.created = p.created.checked_sub(by).unwrap_or(p.created);
+            }
+        }
+    }
+
+    /// Test hook: makes the cached discovery document and JWKS `by` older. Needs the `testing` feature.
+    #[cfg(feature = "testing")]
+    pub fn age_caches(&self, by: Duration) {
+        if let Ok(mut slot) = self.inner.discovery.try_lock() {
+            if let Some((_, fetched)) = slot.as_mut() {
+                *fetched = fetched.checked_sub(by).unwrap_or(*fetched);
+            }
+        }
+        if let Ok(mut cache) = self.inner.jwks.try_lock() {
+            if let Some(fetched) = cache.fetched.as_mut() {
+                *fetched = fetched.checked_sub(by).unwrap_or(*fetched);
             }
         }
     }
@@ -480,6 +503,7 @@ impl Oidc {
         })?;
         cache.keys = set.keys.into_iter().take(64).collect();
         cache.fetched = Some(Instant::now());
+        cache.uri = Some(uri.to_owned());
         Ok(())
     }
 
@@ -657,6 +681,14 @@ impl Oidc {
     ) -> Result<DecodingKey> {
         let mut cache = self.inner.jwks.lock().await;
         let min_refresh = Duration::from_secs(self.inner.config.jwks_min_refresh_secs);
+        let max_age = Duration::from_secs(self.inner.config.jwks_max_age_secs);
+        // Keys from another `jwks_uri` or older than `jwks_max_age_secs` are not trusted any longer; dropping them also
+        // lifts the minimum-refresh limit, which only protects a cache that is still valid.
+        if cache.uri.as_deref() != Some(document.jwks_uri.as_str())
+            || cache.fetched.is_some_and(|t| t.elapsed() >= max_age)
+        {
+            *cache = JwksCache::default();
+        }
         for round in 0..2 {
             if let Some(jwk) = find_key(&cache.keys, kid, alg) {
                 return key_from_jwk(&jwk, alg);

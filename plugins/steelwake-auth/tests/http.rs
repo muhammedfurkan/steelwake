@@ -1073,11 +1073,14 @@ async fn an_empty_proxy_list_trusts_nobody_and_entries_are_validated() {
             "{bad:?} must be rejected"
         );
     }
-    let trusted = TrustedProxies::parse(&["10.0.0.0/8", "0.0.0.0/0"]).unwrap();
-    assert!(
-        trusted.trusts("8.8.8.8".parse().unwrap()),
-        "/0 means everyone: an explicit (if dangerous) choice"
-    );
+    // A /0 range trusts every peer, which makes X-Forwarded-For fully client-controlled: refused.
+    for everyone in ["0.0.0.0/0", "::/0", "10.0.0.0/0"] {
+        assert!(
+            TrustedProxies::parse(&["10.0.0.0/8", everyone]).is_err(),
+            "{everyone:?} must be rejected"
+        );
+    }
+    assert!(TrustedProxies::parse(&["0.0.0.0/1"]).is_ok());
     assert!(
         !TrustedProxies::parse(&["10.0.0.0/8"])
             .unwrap()
@@ -1570,4 +1573,107 @@ async fn a_hook_that_is_not_ours_cannot_forge_a_principal_through_headers() {
         .await
         .unwrap();
     assert_eq!(with.status().as_u16(), 409);
+}
+
+fn principal(roles: &[&str], scopes: &[&str]) -> Principal {
+    let mut principal = Principal::new("u1");
+    principal.roles = roles.iter().map(|r| (*r).to_owned()).collect();
+    principal.scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
+    principal
+}
+
+#[test]
+fn an_empty_any_list_denies_and_repeated_calls_accumulate() {
+    let caller = principal(&["editor"], &["posts:read"]);
+    // An empty "any of" list can never be satisfied: it must not mean "any authenticated caller".
+    assert!(!Access::authenticated().any_role(&[]).allows(&caller));
+    assert!(!Access::authenticated().any_scope(&[]).allows(&caller));
+    assert!(Access::authenticated().allows(&caller));
+    // Repeated calls add to the earlier list (union) instead of replacing it.
+    let either = Access::authenticated()
+        .any_role(&["admin"])
+        .any_role(&["editor"]);
+    assert!(either.allows(&caller));
+    assert!(either.allows(&principal(&["admin"], &[])));
+    assert!(!either.allows(&principal(&["viewer"], &[])));
+    let both = Access::authenticated()
+        .all_scopes(&["posts:read"])
+        .all_scopes(&["posts:write"]);
+    assert!(!both.allows(&caller));
+    assert!(both.allows(&principal(&[], &["posts:read", "posts:write"])));
+    // An empty call adds nothing and does not drop what was already required.
+    let kept = Access::authenticated().any_role(&["admin"]).any_role(&[]);
+    assert!(!kept.allows(&caller));
+}
+
+/// Regression guard: deny-by-default relies on `install()` registering `on_request` and `pre_parsing` hooks, which
+/// keep requests off the HTTP/1 fast paths in the core. Real sockets take those paths, so this goes over one.
+#[tokio::test]
+async fn deny_by_default_and_require_hold_on_the_http1_fast_path_over_a_real_socket() {
+    let server = TestServer::start(app(TokenSource::bearer())).await.unwrap();
+    let get = |path: &str, token: Option<&str>| {
+        let request = server.get(path);
+        match token {
+            Some(token) => request.header("authorization", &bearer(token)),
+            None => request,
+        }
+    };
+    let member = token("u1", &["member"], &[]);
+    let admin = token("u2", &["admin"], &[]);
+    // A route that declares nothing is refused even for a valid token.
+    assert_eq!(
+        get("/forgotten/secrets", Some(&admin))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        get("/forgotten/secrets", None)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    // `require` still demands a verified principal and the role.
+    assert_eq!(
+        get("/admin/stats", None)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
+    assert_eq!(
+        get("/admin/stats", Some(&member))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(
+        get("/admin/stats", Some(&admin))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        get("/open/health", None)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
 }
