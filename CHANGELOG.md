@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 
 ## 0.1.0 (developer preview)
 
-The first release. Experimental: read [SECURITY.md](SECURITY.md) for what has and has not been reviewed.
+The first release. Experimental: read `SECURITY.md` in the repository for what has and has not been reviewed.
 
 ### Defaults and behaviour you will notice
 These came out of the security review and are deliberate; each has a setting or a documented reason.

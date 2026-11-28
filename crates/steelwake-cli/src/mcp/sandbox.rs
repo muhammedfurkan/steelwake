@@ -252,7 +252,8 @@ fn cargo_program() -> Option<&'static Path> {
 /// Kills the child's whole process group when it goes out of scope; runs when the owning future is dropped
 /// (cancellation, timeout, shutdown) and at the end of a normal run, so `cargo test` never leaves its test binary
 /// (or anything that binary started in the same group) behind.
-struct GroupKiller(Option<u32>);
+// The process id is only used to signal the group on Unix; there is nothing to kill elsewhere.
+struct GroupKiller(#[cfg_attr(not(unix), allow(dead_code))] Option<u32>);
 
 impl GroupKiller {
     fn kill(&mut self) {
