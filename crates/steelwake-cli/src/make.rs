@@ -147,20 +147,51 @@ pub(crate) fn plan_module(root: &Path, name: &str) -> Result<ModulePlan, CliErro
     })
 }
 
+/// Writes the module file, then the registry. If the registry write fails, the module file is removed again, so the
+/// project is left as it was and a retry does not trip over its own leftovers (SWKC-034).
 pub(crate) fn apply(root: &Path, plan: &ModulePlan) -> Result<(), CliError> {
-    let to_err = |m: String| CliError::operation("SWKC-035", m);
-    write_atomic(
-        root,
-        &root.join(&plan.module_path),
-        &plan.module_source,
-        false,
-    )
-    .map_err(to_err)?;
+    let module_file = root.join(&plan.module_path);
+    write_atomic(root, &module_file, &plan.module_source, false)
+        .map_err(|m| CliError::operation("SWKC-035", m))?;
     write_atomic(
         root,
         &root.join(&plan.registry_path),
         &plan.registry_source,
         true,
     )
-    .map_err(|m| CliError::operation("SWKC-035", m))
+    .map_err(|m| {
+        let _ = std::fs::remove_file(&module_file);
+        CliError::operation("SWKC-035", m)
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_registry_write_removes_the_module_file_so_a_retry_works() {
+        // Regression: the module file was written first and left behind when the registry write failed (SWKC-034 on retry).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src/modules")).unwrap();
+        let registry = "// steelwake:modules:begin\n// steelwake:modules:end\nfn register() {\n    // steelwake:register:begin\n    // steelwake:register:end\n}\n";
+        std::fs::write(root.join("real-mod.rs"), registry).unwrap();
+        // A symlinked registry is readable (so planning works) but write_atomic refuses to write through it.
+        std::os::unix::fs::symlink(root.join("real-mod.rs"), root.join("src/modules/mod.rs"))
+            .unwrap();
+
+        let plan = plan_module(&root, "orders").unwrap();
+        assert!(apply(&root, &plan).is_err());
+        assert!(
+            !root.join("src/modules/orders.rs").exists(),
+            "the half-applied module file was left behind"
+        );
+
+        std::fs::remove_file(root.join("src/modules/mod.rs")).unwrap();
+        std::fs::write(root.join("src/modules/mod.rs"), registry).unwrap();
+        let plan = plan_module(&root, "orders").unwrap();
+        apply(&root, &plan).unwrap();
+        assert!(root.join("src/modules/orders.rs").is_file());
+    }
 }

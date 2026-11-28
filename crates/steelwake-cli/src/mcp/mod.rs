@@ -4,7 +4,8 @@
 //! stdin/stdout, protocol messages only on stdout, logs on stderr. It speaks the current revision
 //! (`2026-07-28`: stateless, version and capabilities in every request's `_meta`, `server/discover`)
 //! and, for clients that open with `initialize`, the previous one (`2025-11-25`). Requests run
-//! concurrently and can be cancelled with `notifications/cancelled`; stdin EOF is the shutdown signal.
+//! concurrently and can be cancelled with `notifications/cancelled`; stdin EOF, SIGTERM, SIGHUP and SIGINT shut it down
+//! (cancelling everything in flight and killing any child process groups).
 
 mod docs;
 mod proto;
@@ -21,11 +22,12 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Semaphore, mpsc};
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 
 use self::proto::{Era, Incoming, RpcError};
 use self::sandbox::Redactor;
 use self::tools::{Ctx, ToolDef};
+use crate::signals;
 
 /// Longest accepted input line.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -44,7 +46,7 @@ struct State {
     ctx: Arc<Ctx>,
     registry: Vec<(ToolDef, jsonschema::Validator)>,
     legacy_ready: AtomicBool,
-    in_flight: Mutex<HashMap<String, AbortHandle>>,
+    in_flight: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
 enum Line {
@@ -90,6 +92,9 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> Line {
     }
 }
 
+/// Printed on stderr at start-up when exec tools are enabled.
+const EXEC_WARNING: &str = "WARNING: --allow-exec lets this server run the project's build scripts, procedural macros and tests (`cargo test`, `cargo run`) with your full privileges: the same user, HOME, network and files. The scrubbed environment and --offline are not a sandbox. Do not enable it for a repository you do not trust, or run the server in a container or VM.";
+
 fn log(message: &str) {
     eprintln!("steelwake-mcp: {message}");
 }
@@ -103,6 +108,8 @@ pub(crate) async fn serve(options: Options) -> ExitCode {
         allow_exec: options.allow_exec,
         exec_timeout: options.exec_timeout,
         exec_lock: Semaphore::new(1),
+        write_lock: Mutex::new(()),
+        read_slots: Arc::new(Semaphore::new(tools::READ_SLOTS)),
     });
     let mut registry = Vec::new();
     for def in tools::registry() {
@@ -134,6 +141,9 @@ pub(crate) async fn serve(options: Options) -> ExitCode {
         }
     });
 
+    if state.ctx.allow_exec {
+        log(EXEC_WARNING);
+    }
     log(&format!(
         "serving {} (write={}, exec={}); protocol {} and {}",
         state.ctx.project_name,
@@ -143,8 +153,19 @@ pub(crate) async fn serve(options: Options) -> ExitCode {
         proto::LEGACY
     ));
     let mut reader = BufReader::new(tokio::io::stdin());
+    let mut shutdown = Box::pin(signals::shutdown());
+    let mut signalled = false;
     loop {
-        match read_line(&mut reader).await {
+        // Losing a half-read line to a signal does not matter: the loop ends.
+        let line = tokio::select! {
+            line = read_line(&mut reader) => line,
+            () = &mut shutdown => {
+                log("shutting down on a termination signal");
+                signalled = true;
+                break;
+            }
+        };
+        match line {
             Line::Eof => break,
             Line::TooLong => {
                 let error = RpcError::new(
@@ -158,19 +179,30 @@ pub(crate) async fn serve(options: Options) -> ExitCode {
         }
     }
 
-    // stdin closed: stop everything in flight (dropping the tasks kills any child process groups).
-    let handles: Vec<AbortHandle> = state
+    // stdin closed or a termination signal: stop everything in flight (dropping the tasks kills any child process groups).
+    let handles: Vec<JoinHandle<()>> = state
         .in_flight
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .drain()
         .map(|(_, h)| h)
         .collect();
-    for handle in handles {
+    for handle in &handles {
         handle.abort();
     }
+    // Wait until the aborted tasks are really dropped: that is when their process groups are killed.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        for handle in handles {
+            let _ = handle.await;
+        }
+    })
+    .await;
     drop(tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+    if signalled {
+        // The blocking thread reading stdin cannot be interrupted, and the runtime would wait for it forever.
+        std::process::exit(0);
+    }
     ExitCode::SUCCESS
 }
 
@@ -191,8 +223,10 @@ async fn handle(state: &Arc<State>, tx: &mpsc::Sender<String>, bytes: &[u8]) {
         }
         Incoming::Request { id, method, params } => {
             let key = id.to_string();
+            // The lock is held from the capacity check until the task handle is stored: a task that finishes
+            // at once blocks on it, so it can never try to remove a key that is not registered yet.
             let refusal = {
-                let in_flight = state
+                let mut in_flight = state
                     .in_flight
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
@@ -207,34 +241,30 @@ async fn handle(state: &Arc<State>, tx: &mpsc::Sender<String>, bytes: &[u8]) {
                         "too many requests in flight; retry later",
                     ))
                 } else {
+                    let task_state = Arc::clone(state);
+                    let task_tx = tx.clone();
+                    let task_key = key.clone();
+                    let task_id = id.clone();
+                    let join = tokio::spawn(async move {
+                        let result = dispatch(&task_state, &method, params).await;
+                        task_state
+                            .in_flight
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&task_key);
+                        let message = match result {
+                            Ok(value) => proto::response(&task_id, value),
+                            Err(error) => proto::error_response(&task_id, &error),
+                        };
+                        send(&task_tx, &message).await;
+                    });
+                    in_flight.insert(key, join);
                     None
                 }
             };
             if let Some(error) = refusal {
                 send(tx, &proto::error_response(&id, &error)).await;
-                return;
             }
-            let task_state = Arc::clone(state);
-            let task_tx = tx.clone();
-            let task_key = key.clone();
-            let join = tokio::spawn(async move {
-                let result = dispatch(&task_state, &method, params).await;
-                task_state
-                    .in_flight
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&task_key);
-                let message = match result {
-                    Ok(value) => proto::response(&id, value),
-                    Err(error) => proto::error_response(&id, &error),
-                };
-                send(&task_tx, &message).await;
-            });
-            state
-                .in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, join.abort_handle());
         }
     }
 }
@@ -380,13 +410,18 @@ async fn call_tool(state: &Arc<State>, era: Era, params: &Value) -> Result<Value
             )
         }
     };
-    Ok(tool_result(state, era, outcome))
+    Ok(tool_result(state, era, &outcome))
 }
 
-fn tool_result(state: &State, era: Era, outcome: tools::Outcome) -> Value {
+fn tool_result(state: &State, era: Era, outcome: &tools::Outcome) -> Value {
     let redactor = &state.ctx.redactor;
-    let mut outcome = outcome;
-    let mut text = redactor.apply(&outcome.text());
+    // Redact the strings of the value itself, then serialise: the text block and the structured copy come from the
+    // same redacted value, so redaction cannot fail open by breaking JSON, and escaped secrets are still matched.
+    let mut outcome = tools::Outcome {
+        value: redactor.apply_value(&outcome.value),
+        is_error: outcome.is_error,
+    };
+    let mut text = outcome.text();
     if text.len() > tools::MAX_OUTPUT_BYTES {
         outcome = tools::Outcome::err(
             "SWKM-006",
@@ -401,9 +436,7 @@ fn tool_result(state: &State, era: Era, outcome: tools::Outcome) -> Value {
     let mut result = Map::new();
     result.insert("content".into(), json!([{"type": "text", "text": text}]));
     if !outcome.is_error {
-        // Redaction applies to the structured copy too: re-parse the redacted text.
-        let structured = serde_json::from_str::<Value>(&text).unwrap_or(outcome.value);
-        result.insert("structuredContent".into(), structured);
+        result.insert("structuredContent".into(), outcome.value);
     }
     result.insert("isError".into(), json!(outcome.is_error));
     proto::complete(era, result, false)
@@ -412,6 +445,69 @@ fn tool_result(state: &State, era: Era, outcome: tools::Outcome) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_state(secrets: &[&str]) -> Arc<State> {
+        let ctx = Arc::new(Ctx {
+            redactor: Redactor::with_secrets(secrets),
+            root: std::env::temp_dir(),
+            project_name: "t".to_owned(),
+            allow_write: false,
+            allow_exec: false,
+            exec_timeout: Duration::from_secs(1),
+            exec_lock: Semaphore::new(1),
+            write_lock: Mutex::new(()),
+            read_slots: Arc::new(Semaphore::new(tools::READ_SLOTS)),
+        });
+        Arc::new(State {
+            ctx,
+            registry: Vec::new(),
+            legacy_ready: AtomicBool::new(false),
+            in_flight: Mutex::new(HashMap::new()),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn finished_requests_never_leave_their_id_registered() {
+        // Regression: a task that finished before its handle was inserted removed nothing, and the key stayed forever.
+        let state = test_state(&[]);
+        let (tx, mut rx) = mpsc::channel::<String>(4096);
+        for round in 0..20 {
+            for n in 0..30 {
+                let line =
+                    json!({"jsonrpc": "2.0", "id": round * 100 + n, "method": "no/such/method"});
+                handle(&state, &tx, line.to_string().as_bytes()).await;
+            }
+            for _ in 0..30 {
+                assert!(rx.recv().await.is_some());
+            }
+            assert!(
+                state.in_flight.lock().unwrap().is_empty(),
+                "round {round}: a finished request is still registered"
+            );
+        }
+    }
+
+    #[test]
+    fn redaction_fails_closed_for_secrets_json_would_escape() {
+        // Regression: the text was redacted after JSON serialisation, so a secret with a quote, backslash or newline never matched.
+        let secret = "pa\"ss\\word\nline2-xyz";
+        let state = test_state(&[secret]);
+        let outcome = tools::Outcome::ok(
+            json!({"note": format!("value is {secret} here"), "list": [secret]}),
+        );
+        let result = tool_result(&state, Era::Modern, &outcome);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("pa\\\"ss"), "{text}");
+        assert!(!text.contains("line2-xyz"), "{text}");
+        let structured = result["structuredContent"].to_string();
+        assert!(!structured.contains("line2-xyz"), "{structured}");
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            result["structuredContent"],
+            "the text block and the structured copy agree"
+        );
+        assert_eq!(result["structuredContent"]["list"][0], "[REDACTED]");
+    }
 
     #[tokio::test]
     async fn read_line_frames_and_bounds_input() {

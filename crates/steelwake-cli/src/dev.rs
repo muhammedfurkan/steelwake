@@ -3,7 +3,7 @@
 //! * Native file watching (`notify`) of `src/`, `Cargo.toml` and `steelwake.toml`, ignoring `target/`,
 //!   `.git/` and editor/temp files, debounced.
 //! * The built binary is run directly (not through `cargo run`), so killing it cannot orphan a
-//!   grandchild; the child is `kill_on_drop` and is always reaped on exit or Ctrl-C.
+//!   grandchild; the child is `kill_on_drop` and is always reaped on exit, Ctrl-C, SIGTERM or SIGHUP.
 //! * A failed rebuild keeps the last successful build running and says so (`STALE`).
 
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::output::{CliError, Out};
 use crate::project::Project;
+use crate::signals;
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -207,16 +208,20 @@ pub(crate) async fn run(
 
     let mut child: Option<Child> = None;
     let mut last_good: Option<PathBuf> = None;
-    let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
+    let mut shutdown = Box::pin(signals::shutdown());
 
     let mut pending = true; // build once at start
     loop {
         if pending {
             pending = false;
-            rebuild(out, &project, port, &cargo_args, &mut child, &mut last_good).await;
+            // A termination signal during a (possibly long) build must not wait for it: dropping the build stops cargo.
+            tokio::select! {
+                () = rebuild(out, &project, port, &cargo_args, &mut child, &mut last_good) => {}
+                () = &mut shutdown => break,
+            }
         }
         tokio::select! {
-            _ = &mut ctrl_c => break,
+            () = &mut shutdown => break,
             changed = rx.recv() => {
                 let Some(first) = changed else { break };
                 event(out, "change", &json!({"path": first}), &format!("change detected: {}", first.display()));

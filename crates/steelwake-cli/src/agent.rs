@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use steelwake::manifest::{Freshness, Manifest, ManifestTest, SCHEMA_VERSION, page, sha256_hex};
@@ -20,9 +21,18 @@ const MAX_SOURCE_FILES: usize = 5_000;
 const MAX_SOURCE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const SKIPPED_DIRS: [&str; 5] = ["target", ".git", ".steelwake", "node_modules", ".idea"];
 
-/// One tracked source file: relative path (always `/`) and its bytes' hash.
-fn collect_sources(root: &Path) -> Result<Vec<(String, String)>, CliError> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> Result<(), CliError> {
+/// For callers that never cancel (the command line).
+pub(crate) static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// One tracked source file: relative path (always `/`) and its bytes' hash. `cancel` is checked before every file, so a
+/// caller that gave up (a deadline, a cancelled request) stops the walk instead of leaving it running on a thread.
+fn collect_sources(root: &Path, cancel: &AtomicBool) -> Result<Vec<(String, String)>, CliError> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(String, String)>,
+        cancel: &AtomicBool,
+    ) -> Result<(), CliError> {
         let entries = fs::read_dir(dir).map_err(|e| {
             CliError::operation(
                 "SWKC-220",
@@ -43,10 +53,10 @@ fn collect_sources(root: &Path) -> Result<Vec<(String, String)>, CliError> {
                     .and_then(|n| n.to_str())
                     .is_none_or(|n| SKIPPED_DIRS.contains(&n));
                 if !skip {
-                    walk(root, &path, out)?;
+                    walk(root, &path, out, cancel)?;
                 }
             } else if meta.is_file() {
-                add(root, &path, meta.len(), out)?;
+                add(root, &path, meta.len(), out, cancel)?;
             }
             if out.len() > MAX_SOURCE_FILES {
                 return Err(CliError::operation(
@@ -62,7 +72,14 @@ fn collect_sources(root: &Path) -> Result<Vec<(String, String)>, CliError> {
         path: &Path,
         len: u64,
         out: &mut Vec<(String, String)>,
+        cancel: &AtomicBool,
     ) -> Result<(), CliError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CliError::operation(
+                "SWKC-220",
+                "fingerprinting was cancelled",
+            ));
+        }
         if len > MAX_SOURCE_FILE_BYTES {
             return Err(CliError::operation(
                 "SWKC-221",
@@ -95,13 +112,13 @@ fn collect_sources(root: &Path) -> Result<Vec<(String, String)>, CliError> {
         if let Ok(meta) = fs::symlink_metadata(&path)
             && meta.is_file()
         {
-            add(root, &path, meta.len(), &mut files)?;
+            add(root, &path, meta.len(), &mut files, cancel)?;
         }
     }
     for dir in ["src", "tests"] {
         let path = root.join(dir);
         if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-            walk(root, &path, &mut files)?;
+            walk(root, &path, &mut files, cancel)?;
         }
     }
     files.sort();
@@ -109,9 +126,9 @@ fn collect_sources(root: &Path) -> Result<Vec<(String, String)>, CliError> {
 }
 
 /// SHA-256 over the sorted `path NUL hash` lines of the tracked sources.
-pub(crate) fn source_fingerprint(root: &Path) -> Result<String, CliError> {
+pub(crate) fn source_fingerprint(root: &Path, cancel: &AtomicBool) -> Result<String, CliError> {
     let mut text = String::new();
-    for (path, hash) in collect_sources(root)? {
+    for (path, hash) in collect_sources(root, cancel)? {
         text.push_str(&format!("{path}\0{hash}\n"));
     }
     Ok(sha256_hex(text.as_bytes()))
@@ -120,7 +137,7 @@ pub(crate) fn source_fingerprint(root: &Path) -> Result<String, CliError> {
 /// `#[test]` / `#[tokio::test]` functions found by a textual scan of `src/` and `tests/`.
 fn scan_tests(root: &Path, module_ids: &[(String, String)]) -> Result<Vec<ManifestTest>, CliError> {
     let mut tests = Vec::new();
-    for (path, _) in collect_sources(root)? {
+    for (path, _) in collect_sources(root, &NOT_CANCELLED)? {
         if !path.ends_with(".rs") || !(path.starts_with("src/") || path.starts_with("tests/")) {
             continue;
         }
@@ -187,7 +204,7 @@ pub(crate) fn build(project: &Project) -> Result<Manifest, CliError> {
         "Tests come from a textual scan of #[test] attributes, so macro-generated tests are not listed and module_id is inferred from the file name.",
         None,
     );
-    let source = source_fingerprint(&project.root)?;
+    let source = source_fingerprint(&project.root, &NOT_CANCELLED)?;
     Ok(manifest.seal(Some(source)))
 }
 
@@ -278,7 +295,7 @@ pub(crate) fn generate(project: &Project, trust: bool, dry_run: bool) -> Result<
 
 pub(crate) fn check(project: &Project, trust: bool) -> Result<Value, CliError> {
     let stored = read_stored(&project.root)?;
-    let current = source_fingerprint(&project.root)?;
+    let current = source_fingerprint(&project.root, &NOT_CANCELLED)?;
     let mut reasons = match stored.freshness(Some(&current)) {
         Freshness::Fresh => Vec::new(),
         Freshness::Stale(reasons) => reasons,
@@ -317,13 +334,14 @@ pub(crate) fn show(
     section: Option<&str>,
     limit: Option<usize>,
     cursor: Option<&str>,
+    cancel: &AtomicBool,
 ) -> Result<Value, CliError> {
     let stored = read_stored(root)?;
     match section {
         Some(section) => page(&stored, section, limit, cursor)
             .map_err(|e| CliError::usage("SWKC-201", e.to_string())),
         None => {
-            let current = source_fingerprint(root).ok();
+            let current = source_fingerprint(root, cancel).ok();
             let (status, reasons) = match stored.freshness(current.as_deref()) {
                 Freshness::Fresh => ("fresh", Vec::new()),
                 Freshness::Stale(reasons) => ("stale", reasons),
@@ -348,5 +366,28 @@ pub(crate) fn show(
                 "sections": steelwake::manifest::SECTIONS,
             }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_fingerprint_stops_before_reading_more_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        for n in 0..5 {
+            fs::write(dir.path().join(format!("src/f{n}.rs")), "fn main() {}").unwrap();
+        }
+        let cancelled = AtomicBool::new(true);
+        let error = source_fingerprint(dir.path(), &cancelled).unwrap_err();
+        assert_eq!(error.code, "SWKC-220");
+        assert!(error.message.contains("cancelled"));
+        let first = source_fingerprint(dir.path(), &NOT_CANCELLED).unwrap();
+        assert_eq!(
+            first,
+            source_fingerprint(dir.path(), &AtomicBool::new(false)).unwrap()
+        );
     }
 }

@@ -178,7 +178,15 @@ fn num(expr: &Expr) -> Result<Num> {
         }) => Ok(Num::Int(i.base10_parse::<i128>()?)),
         Expr::Lit(ExprLit {
             lit: Lit::Float(f), ..
-        }) => Ok(Num::Float(f.base10_parse::<f64>()?)),
+        }) => {
+            let value = f.base10_parse::<f64>()?;
+            // `1e999` parses to infinity, which no schema bound can express (and `quote!` would panic on it).
+            if value.is_finite() {
+                Ok(Num::Float(value))
+            } else {
+                Err(Error::new_spanned(f, "the bound must be a finite number"))
+            }
+        }
         Expr::Unary(ExprUnary {
             op: UnOp::Neg(_),
             expr,

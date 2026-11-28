@@ -2,7 +2,7 @@
 
 * Language: Rust (edition 2024, MSRV 1.85). Framework: Steelwake (path dependency; not published).
 * Define the app in `src/lib.rs` (`app()`); `src/main.rs` only calls `steelwake::cli::run`.
-* Inspect before editing: `cargo run -- routes`, `cargo run -- describe`, `cargo run -- openapi` (none start the server).
+* Inspect before editing: `cargo run -- routes`, `cargo run -- describe`, `cargo run -- openapi` (they compile and run the project's code, so only on code you trust, but none start the server).
 * Project map: `steelwake manifest show` reads `.steelwake/manifest.json` (no code runs; `--section routes --limit 20` pages it). Regenerate after changing declarations: `steelwake manifest generate --trust`. CI drift check: `steelwake manifest check --trust`.
 * Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`.
 * Add features as modules: `steelwake make module NAME` (edits only the marked registry block in `src/modules/mod.rs`).

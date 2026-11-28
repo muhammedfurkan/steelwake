@@ -228,3 +228,33 @@ pub(crate) fn schema(input: &DeriveInput) -> Result<TokenStream> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use syn::DeriveInput;
+
+    use super::{schema, validate};
+
+    fn derive_input(range: &str) -> DeriveInput {
+        let text = format!("struct S {{ #[validate(range({range}))] n: f64 }}");
+        syn::parse_str(&text).unwrap()
+    }
+
+    #[test]
+    fn non_finite_range_bounds_are_compile_errors_not_panics() {
+        // Regression: `1e999` parses to infinity and `quote!` panics on a non-finite literal.
+        for range in ["max = 1e999", "min = -1e999", "min = 1.5, max = 1e400"] {
+            let input = derive_input(range);
+            for error in [schema(&input).unwrap_err(), validate(&input).unwrap_err()] {
+                assert!(error.to_string().contains("finite"), "{range}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn finite_range_bounds_still_expand() {
+        let input = derive_input("min = -1.5e3, max = 1e300");
+        assert!(schema(&input).is_ok());
+        assert!(validate(&input).is_ok());
+    }
+}

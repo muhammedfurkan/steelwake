@@ -804,6 +804,37 @@ fn dev_rebuilds_keeps_the_last_good_build_on_failure_and_cleans_up_on_sigint() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn dev_kills_the_app_when_it_receives_sigterm() {
+    // Regression: SIGTERM used the default action, which ended `steelwake dev` and orphaned the app it had started.
+    let dir = tempfile::tempdir().unwrap();
+    let project = new_project(dir.path(), "dev-term", "minimal");
+    let port = free_port();
+    let mut dev = Dev::start(&project, port);
+    let started = dev.next_event("started", Duration::from_secs(300));
+    let app_pid = u32::try_from(started["detail"]["pid"].as_u64().unwrap()).unwrap();
+    wait_for("the app to answer", Duration::from_secs(30), || {
+        http_get(port)
+    });
+    assert!(pid_alive(app_pid));
+
+    let status = Command::new("kill")
+        .args(["-TERM", &dev.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let exit = wait_for("steelwake dev to exit", Duration::from_secs(20), || {
+        dev.child.try_wait().unwrap()
+    });
+    assert!(exit.success(), "{exit:?}");
+    wait_for(
+        "the app process to be gone",
+        Duration::from_secs(10),
+        || (!pid_alive(app_pid)).then_some(()),
+    );
+}
+
 fn manifest_schema() -> Value {
     serde_json::from_str(include_str!(
         "../../../docs/schemas/manifest-v1.schema.json"
