@@ -193,7 +193,19 @@ impl Migrations {
         if let Some(changed) = before.iter().find(|s| s.checksum_mismatch) {
             return Err(MigrationError::ChecksumMismatch(changed.version));
         }
-        self.migrator.run(pg.pool()).await.map_err(|e| match e {
+        let mut conn = pg.pool().acquire().await.map_err(|e| db_error(&e))?;
+        let outcome = self.migrator.run_direct(&mut *conn).await;
+        if outcome.is_err() {
+            // `SQLx` returns early on a failure without releasing its session-level advisory lock, which
+            // would stay held by this pooled connection and block the next run until the statement
+            // timeout. Release it explicitly and retire the connection so nothing can leak it.
+            if self.migrator.locking {
+                let _ = conn.unlock().await;
+            }
+            conn.close_on_drop();
+        }
+        drop(conn);
+        outcome.map_err(|e| match e {
             MigrateError::Execute(inner) => db_error(&inner),
             MigrateError::ExecuteMigration(inner, version) => match db_error(&inner) {
                 MigrationError::Database(message) => {

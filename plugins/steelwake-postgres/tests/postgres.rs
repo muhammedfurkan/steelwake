@@ -633,6 +633,35 @@ async fn a_failing_migration_rolls_back_cleanly_and_never_leaves_the_database_di
     assert_eq!(fixed.up(&pg).await.unwrap().applied, vec![4]);
 }
 
+/// Regression: `SQLx` leaves its session-level advisory lock held when a migration fails, so the next run
+/// on a different pooled connection used to wait for the statement timeout (30 s by default).
+#[tokio::test]
+async fn a_failed_migration_does_not_leave_the_advisory_lock_held() {
+    let server = server();
+    let pg = connect(&server, |c| c.max_connections = 4).await;
+    for _ in 0..3 {
+        Migrations::embedded(SET_BROKEN).up(&pg).await.unwrap_err();
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted",
+        )
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(held, 0, "the failed run released the migration lock");
+    }
+    let started = Instant::now();
+    let fixed = Migrations::embedded(&[
+        (1, "seed", V1),
+        (2, "extra", V2),
+        (4, "fixed", "CREATE TABLE half (id INT);"),
+    ]);
+    assert_eq!(fixed.up(&pg).await.unwrap().applied, vec![4]);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the next run did not wait on a leaked lock"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migration_runs_are_serialised_by_the_lock() {
     let server = server();

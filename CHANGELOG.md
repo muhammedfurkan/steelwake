@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 
 ## Unreleased
 
+### Fixed
+- `steelwake-postgres`: a failed migration no longer leaves the migration advisory lock held by a pooled connection (SQLx returns early without releasing it). The next `Migrations::up` used to wait for the statement timeout (30 s by default, a 504 in a request path) whenever the pool handed it a different connection. The lock is now released and the connection retired on failure.
+
 ## 0.1.0 (developer preview)
 
 The first release. Experimental: read `SECURITY.md` in the repository for what has and has not been reviewed.
