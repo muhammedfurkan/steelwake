@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/steelwake-oidc"
+keywords = ["oidc", "openid-connect", "oauth2", "auth", "steelwake"]
+categories = ["authentication", "web-programming"]
 
 [dependencies]
 steelwake-core.workspace = true

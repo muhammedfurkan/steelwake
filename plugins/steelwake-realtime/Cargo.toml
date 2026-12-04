@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/steelwake-realtime"
+keywords = ["websocket", "sse", "realtime", "server-sent-events", "steelwake"]
+categories = ["web-programming::websocket", "network-programming"]
 
 [dependencies]
 steelwake-core = { workspace = true, features = ["server"] }

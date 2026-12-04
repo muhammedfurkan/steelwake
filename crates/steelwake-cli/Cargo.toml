@@ -10,6 +10,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://muhammedfurkan.github.io/steelwake/guide/04-cli-and-mcp.html"
+keywords = ["cli", "scaffolding", "openapi", "mcp", "backend"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "steelwake"

@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/steelwake-storage"
+keywords = ["s3", "object-storage", "storage", "presigned-url", "steelwake"]
+categories = ["web-programming", "filesystem"]
 
 [dependencies]
 steelwake-core.workspace = true

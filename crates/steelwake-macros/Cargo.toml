@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/steelwake-macros"
+keywords = ["derive", "validation", "openapi", "schema", "macros"]
+categories = ["web-programming", "development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true

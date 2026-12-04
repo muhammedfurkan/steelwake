@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 
 ## Unreleased
 
+## 0.1.1 (2026-12-04)
+
+Patch release: a migration fix and crates.io documentation. No API changes.
+
+### Changed
+- crates.io pages: every published crate now ships its own `README.md` (the `steelwake` facade uses the repository README), a `documentation` link (docs.rs; the CLI links its guide page) and, where missing, `keywords` and `categories`. The 0.1.0 pages have no README because no crate directory contained one. A crates.io page only changes when a new version is published.
+
 ### Fixed
 - `steelwake-postgres`: a failed migration no longer leaves the migration advisory lock held by a pooled connection (SQLx returns early without releasing it). The next `Migrations::up` used to wait for the statement timeout (30 s by default, a 504 in a request path) whenever the pool handed it a different connection. The lock is now released and the connection retired on failure.
 

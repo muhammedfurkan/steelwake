@@ -9,6 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/steelwake-auth"
+keywords = ["auth", "jwt", "rbac", "argon2", "steelwake"]
+categories = ["authentication", "web-programming"]
 # The tests use throwaway key pairs (tests/fixtures); they are not shipped in a package.
 exclude = ["tests/"]
 

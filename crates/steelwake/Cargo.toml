@@ -9,6 +9,8 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
+readme = "../../README.md"
+documentation = "https://docs.rs/steelwake"
 keywords = ["web", "http", "framework", "backend", "api"]
 categories = ["web-programming::http-server"]
 
