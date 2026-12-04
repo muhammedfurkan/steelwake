@@ -4,7 +4,7 @@ Status words: **verified** = exercised by automated tests that were run (see `do
 paths verified, the gap is named; **not provided**. "Verified against" names the real thing the tests talked to. Everything was
 run on **macOS (Apple M2 Pro, arm64) and, for the test gate, a Linux aarch64 Docker VM, over loopback only**; the CI workflows in `.github/` run on GitHub (Linux, macOS and Windows; the Windows job
 covers only the crates that need no external service) and Windows was never run locally. MSRV 1.85 is checked with `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` (the CLI is excluded
-from the MSRV job). Version 0.1.0 is published on crates.io and tagged `v0.1.0`.
+from the MSRV job). Versions 0.1.0 and 0.1.1 are published on crates.io; 0.1.0 is tagged `v0.1.0`.
 
 ## Core (`steelwake`, `steelwake-core`)
 | Capability | Status | Verified against / notes |
