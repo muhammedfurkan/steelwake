@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.85"
 # MIT, see docs/adr/0024-licence-mit.md.
@@ -37,10 +37,10 @@ publish = true
 authors = ["Steelwake contributors"]
 
 [workspace.dependencies]
-steelwake = { path = "crates/steelwake", version = "0.1.1", default-features = false }
-steelwake-core = { path = "crates/steelwake-core", version = "0.1.1", default-features = false }
-steelwake-macros = { path = "crates/steelwake-macros", version = "0.1.1" }
-steelwake-testing = { path = "crates/steelwake-testing", version = "0.1.1", default-features = false }
+steelwake = { path = "crates/steelwake", version = "0.1.2", default-features = false }
+steelwake-core = { path = "crates/steelwake-core", version = "0.1.2", default-features = false }
+steelwake-macros = { path = "crates/steelwake-macros", version = "0.1.2" }
+steelwake-testing = { path = "crates/steelwake-testing", version = "0.1.2", default-features = false }
 
 bytes = "1.12"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "std"] }

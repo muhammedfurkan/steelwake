@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 
 ## Unreleased
 
+## 0.1.2 (2026-12-04)
+
+Patch release: a three-state type for `PATCH` bodies. Additive; no existing behaviour changes.
+
+### Added
+- `Patch<T>` (in `steelwake` and `steelwake::schema`): a body field that is `Absent` (key missing: keep the value), `Null` (clear it) or `Value`
+  (replace it). `Option<T>` cannot express this, because serde reads a missing key and `null` as the same `None`, so a client that sent
+  `null` to clear a field was silently ignored while the schema and the generated TypeScript type (`field?: T | null`) said `null` was accepted.
+  The `Schema` derive marks a `Patch` field optional and nullable and `Validate` checks it only when it carries a value; a `Patch` field
+  without `#[serde(default)]` is a compile error. See "PATCH: keep, clear or replace a field" in the schema guide.
+- The CRUD example has a `PATCH /users/{id}` route (`updateUser`) with a nullable `nickname`; the SDK check (`scripts/verify-sdk.sh`) drives
+  the three cases through the generated TypeScript client against a live server and checks what goes on the wire.
+
+### Known limitations
+- A plain `Option<T>` field in a `PATCH` body still treats `null` like a missing key, although its schema accepts `null`. Use `Patch<T>`.
+- An `Option<T>` field of a response type is described as not required (and nullable) even though the server always writes the key.
+
 ## 0.1.1 (2026-12-04)
 
 Patch release: a migration fix and crates.io documentation. No API changes.

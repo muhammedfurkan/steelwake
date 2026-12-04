@@ -16,7 +16,7 @@ categories = ["asynchronous", "web-programming"]
 
 [dependencies]
 steelwake-core.workspace = true
-steelwake-postgres = { path = "../steelwake-postgres", version = "0.1.1" }
+steelwake-postgres = { path = "../steelwake-postgres", version = "0.1.2" }
 futures-util.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
