@@ -130,6 +130,8 @@ pub(crate) struct FieldInfo {
     pub(crate) ty: Type,
     pub(crate) name: String,
     pub(crate) optional: bool,
+    /// A `Patch<T>` field: optional like `Option`, but its value is only validated when present.
+    pub(crate) patch: bool,
     pub(crate) collection: bool,
     pub(crate) default: bool,
     pub(crate) skip: bool,
@@ -401,7 +403,8 @@ fn parse_field(field: &syn::Field, container: &Container) -> Result<FieldInfo> {
         return Err(Error::new_spanned(field, "unnamed field"));
     };
     let last = type_last_ident(&field.ty);
-    let optional = last.as_deref() == Some("Option");
+    let patch = last.as_deref() == Some("Patch");
+    let optional = patch || last.as_deref() == Some("Option");
     let collection = matches!(last.as_deref(), Some("Vec" | "BTreeMap" | "HashMap"));
     let mut info = FieldInfo {
         name: container.rename_all.map_or_else(
@@ -411,6 +414,7 @@ fn parse_field(field: &syn::Field, container: &Container) -> Result<FieldInfo> {
         ident,
         ty: field.ty.clone(),
         optional,
+        patch,
         collection,
         default: false,
         skip: false,
@@ -478,6 +482,12 @@ fn parse_field(field: &syn::Field, container: &Container) -> Result<FieldInfo> {
     }
     if container.default_all {
         info.default = true;
+    }
+    if info.patch && !info.default && !info.skip_deserializing && !info.skip {
+        return Err(Error::new_spanned(
+            field,
+            "a `Patch` field needs `#[serde(default)]`: without it serde rejects a body that leaves the key out, while the schema calls the property optional",
+        ));
     }
     Ok(info)
 }

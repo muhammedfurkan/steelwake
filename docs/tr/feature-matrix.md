@@ -18,7 +18,7 @@ job'ından hariçtir). 0.1.0 ve 0.1.1 sürümleri crates.io'da yayımlandı; 0.1
 | Hook'lar ve Tower layer'ları (sıra, kısa devre, bir kez gözlemleme) | verified | |
 | Graceful shutdown, ters sırayla geri alma, port serbest bırakma | verified | |
 | Yapılandırma (katmanlı, katı, gizli bilgiler maskelenmiş) | verified | |
-| Şema derive'ı, doğrulama, OpenAPI 3.1, TypeScript SDK | verified | OpenAPI bağımsız olarak doğrulandı; SDK `tsc` ile derlendi ve bir örneğe karşı çağrıldı |
+| Şema derive'ı, doğrulama, OpenAPI 3.1, TypeScript SDK | verified | OpenAPI bağımsız olarak doğrulandı; SDK `tsc` ile derlendi ve bir örneğe karşı çağrıldı; buna null olabilen bir alanı koruyan, temizleyen ve değiştiren bir `PATCH` de dahil (`Patch<T>`) |
 | OpenAPI sürümleri arasında uyumluluk kontrolleri | verified | |
 
 ## Araçlar

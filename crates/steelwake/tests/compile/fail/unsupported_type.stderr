@@ -11,8 +11,8 @@ error[E0277]: `Duration` has no Steelwake schema
             BTreeMap<std::string::String, V>
             Box<T>
             HashMap<std::string::String, V>
+            Patch<T>
             S
             Vec<T>
             bool
-            f32
           and $N others

@@ -18,7 +18,7 @@ from the MSRV job). Versions 0.1.0 and 0.1.1 are published on crates.io; 0.1.0 i
 | Hooks and Tower layers (order, short circuit, observation once) | verified | |
 | Graceful shutdown, rollback in reverse order, port release | verified | |
 | Configuration (layered, strict, secrets redacted) | verified | |
-| Schema derive, validation, OpenAPI 3.1, TypeScript SDK | verified | OpenAPI validated independently; SDK compiled with `tsc` and called against a sample |
+| Schema derive, validation, OpenAPI 3.1, TypeScript SDK | verified | OpenAPI validated independently; SDK compiled with `tsc` and called against a sample, including a `PATCH` that keeps, clears and replaces a nullable field (`Patch<T>`) |
 | Compatibility checks between OpenAPI versions | verified | |
 
 ## Tooling

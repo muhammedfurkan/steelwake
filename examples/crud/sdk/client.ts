@@ -16,11 +16,17 @@ export interface User {
   email: string;
   id: number;
   name: string;
+  nickname?: string | null;
 }
 
 export interface UserInput {
   email: string;
   name: string;
+}
+
+export interface UserPatch {
+  name?: string | null;
+  nickname?: string | null;
 }
 
 export class ApiError extends Error {
@@ -123,6 +129,11 @@ export class Client {
   /** Replace a user */
   replaceUser(args: { path: { id: number }; body: UserInput }, options?: RequestOptions): Promise<User> {
     return this.request<User>("PUT", `/users/${encodeURIComponent(String(args.path.id))}`, undefined, args.body, options);
+  }
+
+  /** Change some fields of a user */
+  updateUser(args: { path: { id: number }; body: UserPatch }, options?: RequestOptions): Promise<User> {
+    return this.request<User>("PATCH", `/users/${encodeURIComponent(String(args.path.id))}`, undefined, args.body, options);
   }
 
 }

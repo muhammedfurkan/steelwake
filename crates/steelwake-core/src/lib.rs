@@ -40,6 +40,7 @@ pub mod manifest;
 mod module;
 mod node;
 pub mod openapi;
+mod patch;
 mod path_de;
 pub mod percent;
 mod plan;
@@ -77,6 +78,7 @@ pub use hooks::{Flow, HookRequest, Outcome, ResponseObservation, Stages};
 pub use module::{
     Factory, IntoFactory, Module, Plugin, Registration, RegistrationTarget, RouteService,
 };
+pub use patch::Patch;
 pub use response::{IntoResponse, Json, Response};
 pub use scope::{Requirement, Scope};
 pub use secret::{REDACTED, Secret};

@@ -97,11 +97,72 @@ async fn invalid_id_and_method_errors() {
         client.get("/users/abc").send().await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
-    let res = client
-        .request(Method::PATCH, "/users/1")
+    let res = client.post("/users/1").send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        res.header("allow"),
+        Some("GET, HEAD, PUT, PATCH, DELETE, OPTIONS")
+    );
+}
+
+#[tokio::test]
+async fn patch_keeps_clears_or_replaces_a_nullable_field() {
+    let client = TestClient::new(&app().unwrap().build().await.unwrap());
+    let created = client
+        .post("/users")
+        .json(&json!({"name": "Ada", "email": "ada@example.com"}))
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(res.header("allow"), Some("GET, HEAD, PUT, DELETE, OPTIONS"));
+    assert_eq!(created.json::<User>().unwrap().nickname, None);
+
+    let patch = |body: Value| {
+        let client = &client;
+        async move {
+            let res = client
+                .request(Method::PATCH, "/users/1")
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            (res.status(), res.json::<Value>().unwrap())
+        }
+    };
+
+    // Replace.
+    let (status, user) = patch(json!({"nickname": "lovelace"})).await;
+    assert_eq!(
+        (status, &user["nickname"]),
+        (StatusCode::OK, &json!("lovelace"))
+    );
+    // A missing key keeps the stored value, here and for the other field.
+    let (_, user) = patch(json!({"name": "Ada L."})).await;
+    assert_eq!(
+        (&user["name"], &user["nickname"]),
+        (&json!("Ada L."), &json!("lovelace"))
+    );
+    let (_, user) = patch(json!({})).await;
+    assert_eq!(user["nickname"], json!("lovelace"));
+    // `null` clears it.
+    let (status, user) = patch(json!({"nickname": null})).await;
+    assert_eq!((status, &user["nickname"]), (StatusCode::OK, &Value::Null));
+    assert_eq!(
+        user["name"],
+        json!("Ada L."),
+        "the other field is untouched"
+    );
+    // Clearing a field that cannot be cleared is a validation error, and nothing changes.
+    let (status, problem) = patch(json!({"name": null})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["errors"][0]["path"], "name");
+    let (_, user) = patch(json!({})).await;
+    assert_eq!(user["name"], json!("Ada L."));
+    // Unknown user.
+    let missing = client
+        .request(Method::PATCH, "/users/99")
+        .json(&json!({"nickname": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }

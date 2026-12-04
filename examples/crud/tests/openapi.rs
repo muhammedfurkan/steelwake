@@ -62,7 +62,8 @@ fn operations_cover_every_route_exactly_once() {
             "deleteUser",
             "getUser",
             "listUsers",
-            "replaceUser"
+            "replaceUser",
+            "updateUser"
         ]
     );
 }
@@ -70,6 +71,50 @@ fn operations_cover_every_route_exactly_once() {
 fn validator(document: &Value, schema_name: &str) -> jsonschema::Validator {
     let wrapper = json!({"$ref": format!("#/components/schemas/{schema_name}"), "components": document["components"]});
     jsonschema::validator_for(&wrapper).unwrap()
+}
+
+#[tokio::test]
+async fn patch_schema_and_runtime_agree() {
+    let document = generated();
+    let client = TestClient::new(&app().unwrap().build().await.unwrap());
+    // A missing key, `null` and a value are all accepted by schema and runtime; a wrong type, an empty
+    // string and an unknown key are refused by both. (`name` is nullable in the schema, but the handler
+    // refuses `null` for it; that is covered in `crud.rs`.)
+    let patch = validator(&document, "UserPatch");
+    let created = client
+        .post("/users")
+        .json(&json!({"name": "Pat", "email": "pat@example.com"}))
+        .send()
+        .await
+        .unwrap();
+    let id = created.json::<Value>().unwrap()["id"].clone();
+    for (body, schema_ok) in [
+        (json!({}), true),
+        (json!({"nickname": null}), true),
+        (json!({"nickname": "pat"}), true),
+        (json!({"nickname": 5}), false),
+        (json!({"nickname": ""}), false),
+        (json!({"unknown": 1}), false),
+    ] {
+        assert_eq!(
+            patch.is_valid(&body),
+            schema_ok,
+            "schema verdict for {body}"
+        );
+        let status = client
+            .request(Method::PATCH, &format!("/users/{id}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        let runtime_ok =
+            status != StatusCode::UNPROCESSABLE_ENTITY && status != StatusCode::BAD_REQUEST;
+        assert_eq!(
+            runtime_ok, schema_ok,
+            "runtime verdict for {body} (status {status})"
+        );
+    }
 }
 
 #[tokio::test]

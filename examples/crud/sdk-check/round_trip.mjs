@@ -35,6 +35,37 @@ await assert.rejects(client.createUser({ body: { name: "", email: "nope" } }), (
 });
 await assert.rejects(client.getUser({ path: { id: 999999 } }), (e) => e instanceof ApiError && e.status === 404);
 
+// PATCH with a nullable field: a missing key keeps the value, `null` clears it, a string replaces it.
+// The three states must survive the generated client, the wire and the server.
+const patched = await client.updateUser({ path: { id: ada.id }, body: { nickname: "lovelace" } });
+assert.equal(patched.nickname, "lovelace", "a string replaces the value");
+const kept = await client.updateUser({ path: { id: ada.id }, body: { name: "Ada L." } });
+assert.equal(kept.name, "Ada L.");
+assert.equal(kept.nickname, "lovelace", "an omitted key keeps the value");
+assert.equal((await client.updateUser({ path: { id: ada.id }, body: {} })).nickname, "lovelace", "an empty patch changes nothing");
+const cleared = await client.updateUser({ path: { id: ada.id }, body: { nickname: null } });
+assert.equal(cleared.nickname, null, "null clears the value");
+assert.equal(cleared.name, "Ada L.", "and leaves the other field alone");
+assert.equal((await client.getUser({ path: { id: ada.id } })).nickname, null, "the change is stored");
+// A field that cannot be cleared is refused rather than silently ignored.
+await assert.rejects(client.updateUser({ path: { id: ada.id }, body: { name: null } }), (e) => {
+  assert.equal(e.status, 422);
+  assert.equal(e.problem.errors[0].path, "name");
+  return true;
+});
+// What the client puts on the wire: `undefined` is dropped, `null` is kept.
+const wire = [];
+const spy = new Client({
+  baseUrl,
+  fetch: async (url, init) => {
+    wire.push(init.body);
+    return fetch(url, init);
+  },
+});
+await spy.updateUser({ path: { id: ada.id }, body: { name: undefined, nickname: null } });
+await spy.updateUser({ path: { id: ada.id }, body: { nickname: undefined } });
+assert.deepEqual(wire, ['{"nickname":null}', "{}"]);
+
 // 204 resolves to undefined; the resource is gone afterwards.
 assert.equal(await client.deleteUser({ path: { id: ada.id } }), undefined);
 await assert.rejects(client.getUser({ path: { id: ada.id } }), (e) => e.status === 404);

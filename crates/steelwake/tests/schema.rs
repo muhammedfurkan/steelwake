@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use steelwake::Patch;
 use steelwake::prelude::*;
 use steelwake::schema::SchemaContext;
 
@@ -446,4 +447,82 @@ fn res_text(body: &Value) -> String {
 
 fn steelwake_testing_client(app: &steelwake::RunningApp) -> steelwake_testing::TestClient {
     steelwake_testing::TestClient::new(app)
+}
+
+#[derive(Debug, Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields)]
+struct ChangeUser {
+    #[serde(default)]
+    #[validate(length(min = 2, max = 8))]
+    nickname: Patch<String>,
+    #[serde(default)]
+    #[validate(range(min = 1, max = 5))]
+    level: Patch<u8>,
+    #[validate(length(min = 2))]
+    name: Option<String>,
+}
+
+#[test]
+fn a_patch_field_is_optional_and_nullable_in_the_schema() {
+    let schema = &components::<ChangeUser>()["ChangeUser"];
+    assert!(
+        schema
+            .get("required")
+            .is_none_or(|r| r.as_array().unwrap().is_empty()),
+        "no field of a patch body is required: {schema}"
+    );
+    assert_eq!(
+        schema["properties"]["nickname"]["type"],
+        json!(["string", "null"])
+    );
+    assert_eq!(schema["properties"]["nickname"]["minLength"], json!(2));
+    assert_eq!(
+        schema["properties"]["level"]["type"],
+        json!(["integer", "null"])
+    );
+    assert_eq!(schema["properties"]["level"]["maximum"], json!(5));
+}
+
+#[test]
+fn a_patch_field_is_validated_only_when_it_carries_a_value() {
+    let parse = |body: Value| serde_json::from_value::<ChangeUser>(body).unwrap();
+    assert!(
+        parse(json!({})).validate().is_ok(),
+        "absent: nothing to check"
+    );
+    assert!(
+        parse(json!({"nickname": null, "level": null}))
+            .validate()
+            .is_ok(),
+        "null: nothing to check"
+    );
+    assert!(
+        parse(json!({"nickname": "ada", "level": 3}))
+            .validate()
+            .is_ok()
+    );
+    let issues: Vec<_> = parse(json!({"nickname": "a", "level": 9}))
+        .validate()
+        .unwrap_err()
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(issues, ["nickname", "level"]);
+}
+
+#[test]
+fn a_patch_body_tells_absent_from_null_from_a_value() {
+    let parse = |body: Value| serde_json::from_value::<ChangeUser>(body).unwrap();
+    assert!(parse(json!({})).nickname.is_absent());
+    assert_eq!(parse(json!({"nickname": null})).nickname, Patch::Null);
+    assert_eq!(
+        parse(json!({"nickname": "ada"})).nickname,
+        Patch::Value("ada".to_owned())
+    );
+    // The plain `Option` next to it cannot make that distinction, which is why `Patch` exists.
+    assert_eq!(parse(json!({"name": null})).name, parse(json!({})).name);
+    assert!(
+        serde_json::from_value::<ChangeUser>(json!({"nickname": 5})).is_err(),
+        "a wrong type is not null"
+    );
 }

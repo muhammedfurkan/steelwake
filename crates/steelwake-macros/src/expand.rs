@@ -120,7 +120,15 @@ pub(crate) fn validate(input: &DeriveInput) -> Result<TokenStream> {
                 .map(|f| {
                     let (name, ident) = (&f.name, &f.ident);
                     let checks = rule_checks(f);
-                    if f.optional {
+                    if f.patch {
+                        quote! {
+                            if let ::steelwake::schema::Patch::Value(value) = &self.#ident {
+                                path.field(#name);
+                                #(#checks)*
+                                path.pop();
+                            }
+                        }
+                    } else if f.optional {
                         quote! {
                             if let ::core::option::Option::Some(value) = &self.#ident {
                                 path.field(#name);

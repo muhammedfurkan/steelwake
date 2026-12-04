@@ -1,0 +1,5 @@
+error: a `Patch` field needs `#[serde(default)]`: without it serde rejects a body that leaves the key out, while the schema calls the property optional
+ --> tests/compile/fail/patch_without_default.rs:4:5
+  |
+4 |     a: Patch<String>,
+  |     ^^^^^^^^^^^^^^^^

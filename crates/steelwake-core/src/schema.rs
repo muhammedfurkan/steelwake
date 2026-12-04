@@ -21,6 +21,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::error::FieldIssue;
+pub use crate::patch::Patch;
 
 /// Constraints that JSON Schema can express.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -429,6 +430,12 @@ impl Schema for Value {
 }
 
 impl<T: Schema> Schema for Option<T> {
+    fn schema(cx: &mut SchemaContext) -> SchemaNode {
+        T::schema(cx).nullable()
+    }
+}
+
+impl<T: Schema> Schema for Patch<T> {
     fn schema(cx: &mut SchemaContext) -> SchemaNode {
         T::schema(cx).nullable()
     }

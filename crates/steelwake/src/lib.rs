@@ -25,7 +25,7 @@ pub use steelwake_core::{
     App, AppDescriptor, AppError, AppService, Body, BodyError, BoxError, ConfigBuilder,
     ConfigDiagnostic, ConfigErrors, ConfigSource, Context, Factory, FieldIssue, Flow, FromRequest,
     FromRequestParts, Handler, Headers, HookRequest, HttpBody, IntoFactory, IntoResponse, Json,
-    Loaded, Module, ModuleInfo, Outcome, OuterService, Path, PeerAddr, Plugin, PluginInfo,
+    Loaded, Module, ModuleInfo, Outcome, OuterService, Patch, Path, PeerAddr, Plugin, PluginInfo,
     ProviderInfo, Query, Registration, RequestHead, Requirement, Response, ResponseObservation,
     Result, RouteDoc, RouteDocInfo, RouteInfo, RouteService, RunningApp, Scope, Secret,
     ServerConfig, ServerSettings, Service, State, codes, hooks,

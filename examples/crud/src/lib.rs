@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use steelwake::prelude::*;
-use steelwake::{RouteDoc, codes, openapi};
+use steelwake::{Patch, RouteDoc, codes, openapi};
 
 /// A stored user.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Schema)]
@@ -18,6 +18,8 @@ pub struct User {
     pub name: String,
     /// Unique email address.
     pub email: String,
+    /// Optional nickname; `null` when none is set.
+    pub nickname: Option<String>,
 }
 
 /// Request body for create and replace.
@@ -28,6 +30,23 @@ pub struct UserInput {
     name: String,
     #[validate(email, length(max = 254))]
     email: String,
+}
+
+/// Request body for a partial update.
+///
+/// `Patch` tells a missing key (keep the value) from `null` (clear it) from a value (replace it);
+/// `Option` cannot, because serde reads a missing key and `null` as the same `None`.
+#[derive(Debug, Deserialize, Schema, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct UserPatch {
+    /// A name cannot be cleared, so `null` is rejected with 422.
+    #[serde(default)]
+    #[validate(length(min = 1, max = 100))]
+    name: Patch<String>,
+    /// `null` removes the nickname.
+    #[serde(default)]
+    #[validate(length(min = 1, max = 50))]
+    nickname: Patch<String>,
 }
 
 /// Pagination query.
@@ -74,6 +93,7 @@ async fn create(
         id: inner.next_id,
         name: input.name,
         email: input.email,
+        nickname: None,
     };
     inner.users.insert(user.id, user.clone());
     Ok((StatusCode::CREATED, Json(user)))
@@ -116,13 +136,36 @@ async fn replace(
     if UserStore::email_taken(&inner, &input.email, Some(id)) {
         return Err(AppError::conflict("A user with this email already exists."));
     }
+    let nickname = inner.users.get(&id).and_then(|u| u.nickname.clone());
     let user = User {
         id,
         name: input.name,
         email: input.email,
+        nickname,
     };
     inner.users.insert(id, user.clone());
     Ok(Json(user))
+}
+
+async fn change(
+    Service(store): Service<UserStore>,
+    Path(id): Path<u64>,
+    ValidatedBody(patch): ValidatedBody<UserPatch>,
+) -> Result<Json<User>> {
+    if matches!(patch.name, Patch::Null) {
+        return Err(AppError::unprocessable("The request body is invalid.")
+            .with_issue(FieldIssue::new("name", "null", "cannot be cleared")));
+    }
+    let mut inner = store.lock();
+    let user = inner
+        .users
+        .get_mut(&id)
+        .ok_or_else(|| AppError::not_found("User not found."))?;
+    if let Patch::Value(name) = patch.name {
+        user.name = name;
+    }
+    user.nickname = patch.nickname.apply(user.nickname.take());
+    Ok(Json(user.clone()))
 }
 
 async fn remove(Service(store): Service<UserStore>, Path(id): Path<u64>) -> Result<StatusCode> {
@@ -150,6 +193,7 @@ pub fn app() -> Result<App> {
     app.get("/users", list)?;
     app.get("/users/{id}", fetch)?;
     app.put("/users/{id}", replace)?;
+    app.patch("/users/{id}", change)?;
     app.delete("/users/{id}", remove)?;
 
     app.document(
@@ -195,6 +239,18 @@ pub fn app() -> Result<App> {
             .error(&codes::NOT_FOUND)
             .error(&codes::UNPROCESSABLE)
             .error(&codes::CONFLICT),
+    );
+    app.document(
+        Method::PATCH,
+        "/users/{id}",
+        RouteDoc::new("updateUser")
+            .summary("Change some fields of a user")
+            .tag("users")
+            .path_param::<u64>("id")
+            .body::<UserPatch>()
+            .response::<User>(200, "The updated user")
+            .error(&codes::NOT_FOUND)
+            .error(&codes::UNPROCESSABLE),
     );
     app.document(
         Method::DELETE,

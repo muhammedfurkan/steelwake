@@ -25,6 +25,42 @@ assert!(bad.validate().is_err());
 
 Validation errors name the field and the rule, never the rejected value.
 
+## PATCH: keep, clear or replace a field
+
+A `PATCH` body usually needs three outcomes for a nullable field: leave the key out to keep the stored value, send `null`
+to clear it, send a value to replace it. `Option<T>` cannot tell the first two apart (serde reads a missing key and `null`
+as the same `None`), so use `Patch<T>`:
+
+```rust
+use serde::Deserialize;
+use steelwake::{Patch, prelude::*};
+
+#[derive(Debug, Deserialize, Schema, Validate)]
+struct ChangeUser {
+    #[serde(default)]
+    #[validate(length(min = 1, max = 50))]
+    nickname: Patch<String>,
+}
+
+# fn check() {
+let stored = Some("ada".to_owned());
+let keep: ChangeUser = serde_json::from_str("{}").unwrap();
+let clear: ChangeUser = serde_json::from_str(r#"{"nickname":null}"#).unwrap();
+let set: ChangeUser = serde_json::from_str(r#"{"nickname":"lovelace"}"#).unwrap();
+assert_eq!(keep.nickname.apply(stored.clone()), Some("ada".to_owned()));
+assert_eq!(clear.nickname.apply(stored.clone()), None);
+assert_eq!(set.nickname.apply(stored), Some("lovelace".to_owned()));
+# }
+```
+
+* `#[serde(default)]` is required; the derive refuses a `Patch` field without it.
+* The schema marks the property optional and nullable, so the generated client types it as `nickname?: string | null`.
+  `undefined` is dropped from the JSON and `null` is sent, which is exactly the distinction above.
+* `#[validate(...)]` runs only when the field carries a value.
+* `Patch` only deserializes: use it in request bodies, and `Option<T>` in responses.
+* A field that cannot be cleared should still be `Patch` if you want `null` refused (answer `422` yourself, as the CRUD example
+  does for `name`). With a plain `Option<T>`, `null` is silently treated as "keep", although the schema says `null` is accepted.
+
 From a project created with `steelwake new`:
 
 ```text
