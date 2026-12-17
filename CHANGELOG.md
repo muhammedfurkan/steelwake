@@ -4,7 +4,21 @@ All notable changes are recorded here. Steelwake is a **0.x developer preview**:
 The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
 `docs/verification-status.md`.
 
-## Unreleased
+## 0.1.3 (2026-12-17)
+
+Patch release: dependency updates for security advisories and a yanked `serde`. Lockfile only; no API changes.
+
+### Security
+- Lockfile: `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, -0650, -0659: `RawValue` validation skipped when deserialized
+  from a `Map`, stack overflow on crafted input that bypassed the nesting limit, undefined behaviour on a non-ASCII key for a
+  `bool`-keyed map) and `lettre` 0.11.24 → 0.11.26 (RUSTSEC-2026-0665 to -0669). `steelwake-email` sends over SMTP only and sets
+  no custom header names, so the `FileTransport`, header-name and wasm advisories do not reach it; whether the SMTP command
+  injection one can be reached through its address handling was not analysed. `cargo deny check` failed on both crates.
+
+### Changed
+- Lockfile: `serde`, `serde_core` and `serde_derive` 1.0.229 → 1.0.230; 1.0.229 was yanked after 0.1.2 was published, so
+  `cargo install steelwake-cli --locked` warned about it. The `benchmarks/` and `fuzz/` lockfiles get the same updates (and the
+  fuzz lockfile now records the workspace crates at their real version instead of 0.0.0).
 
 ## 0.1.2 (2026-12-04)
 
