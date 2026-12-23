@@ -4,7 +4,7 @@
 
 > **Status: 0.1 developer preview. Experimental, not production-ready; the API can change between 0.x releases.** The name has had
 > a desk review only (no legal trademark clearance), the code was reviewed by four independent AI sessions but never by a human or
-> third-party auditor, and Windows has never been run. What was verified, on which platform
+> third-party auditor, and Windows is only covered by CI. What was verified, on which platform
 > and against which real service, is in the [feature matrix](feature-matrix.md) and the [verification status](verification-status.md).
 
 ## Where to start
@@ -61,6 +61,7 @@ Benchmarks <benchmarks>
 
 Feature matrix <feature-matrix>
 Verification status <verification-status>
+Versioning and stability <stability>
 Changelog <changelog>
 Security policy <security>
 Contributing <contributing>
@@ -102,4 +103,5 @@ ADR 0028 — Error path, connection state and what did not help <adr/0028-error-
 ADR 0029 — HTTP/1.1 connection loop with Hyper as the fallback <adr/0029-http1-connection-loop>
 ADR 0030 — Request headers built on demand <adr/0030-lazy-request-headers>
 ADR 0031 — Two experiments that did not pay: an inline request ID and io_uring <adr/0031-allocation-and-io-uring-experiments>
+ADR 0032 — Rate limits and token revocation in `steelwake-auth` <adr/0032-rate-limits-and-revocation>
 ```

@@ -34,7 +34,7 @@ from the MSRV job). Versions 0.1.0 to 0.1.3 are published on crates.io and tagge
 |---|---|---|---|
 | `steelwake-postgres` (sqlx, rustls/ring) | verified | real disposable PostgreSQL 18 (also over TLS), migrations, transactions, crash/restart | pool is the sqlx pool; no ORM |
 | `steelwake-redis` | verified | real disposable Redis (also over TLS), failure behaviour | cluster support only as far as `redis`' own |
-| `steelwake-auth` (JWT, RBAC, passwords, CORS, CSRF, trusted proxies) | verified | adversarial tests (alg confusion, expiry, role denial, spoofed proxy headers) | no revocation lists, no rate limiting, no OAuth server |
+| `steelwake-auth` (JWT, RBAC, passwords, CORS, CSRF, trusted proxies, rate limits, token revocation) | verified | adversarial tests (alg confusion, expiry, role denial, spoofed proxy headers, key floods, a failing revocation store) | rate limits and the built-in revocation list are per process and lost on restart; no OAuth server |
 | `steelwake-oidc` (relying party, code flow + PKCE) | verified against a protocol double **and one real provider (Dex, mock connector)** | 24 tests + fuzz smoke + mutation checks; opt-in sign-in against Dex in Docker | no production provider (Google, Entra, Okta, Keycloak); no UserInfo/logout/JWE; see ADR 0020 |
 | `steelwake-realtime` (WebSocket, SSE) | verified | real sockets: bounded queues, disconnect cleanup, TLS | |
 | `steelwake-telemetry` (tracing, health, OTLP) | verified | real OTLP receiver; redaction tests | |

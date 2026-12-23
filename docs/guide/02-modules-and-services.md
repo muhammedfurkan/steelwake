@@ -40,12 +40,14 @@ let _running = app.build().await?;
   reverse order; on shutdown tracked tasks drain (or are cancelled after the deadline) and the port is released.
 * **Hooks** (`on_request`, `pre_parsing`, response observers) run in a documented order, can short-circuit, and see the
   response exactly once, including streamed responses that abort. Authentication (`steelwake-auth`) is installed as hooks
-  and **denies by default** any route that declares no access rule.
+  and **denies by default** any route that declares no access rule. The same crate has hooks for rate limits (`RateLimiter`) and
+  token revocation (`install_with_revocations`).
 * **Tower layers** can wrap a module's routes (`outer_layer` for the whole app).
 
 ## Adapters
 
 Adapters are separate crates that register providers: `steelwake-postgres`, `steelwake-redis`, `steelwake-auth`, `steelwake-realtime`
 (WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Each has an `install(app, config)`
-function; each validates its configuration, makes **no network call at build time**, and offers a readiness check. See
+function and validates its configuration. PostgreSQL and Redis **connect during `build`**, so an unreachable server stops the start
+(`SWK-E009`) instead of failing the first request. See
 `../feature-matrix.md` for what was verified against which real service.

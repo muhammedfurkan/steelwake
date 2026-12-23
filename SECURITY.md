@@ -14,8 +14,8 @@ receives security fixes.
 ## What has and has not been reviewed
 See [`docs/threat-model.md`](docs/threat-model.md). Automated tests cover the HTTP boundary, authentication, the adapters and the
 CLI/MCP filesystem boundary, and dependencies are checked with `cargo deny` (no advisory suppressions). Four independent AI review sessions read the code in November 2026 and their findings were fixed (see the *Independent review* section of the threat model), but **no human or third-party security audit
-has taken place and none of this replaces one.** Rate limiting and token revocation do not exist yet, and coverage-guided fuzzing has
-only been run as short smoke tests (`fuzz/`).
+has taken place and none of this replaces one.** Rate limits and token revocation (`steelwake-auth`) are
+opt-in and kept per process.
 
 ## Deployment notes that affect security
 * Put a reverse proxy in front that **normalises `Transfer-Encoding`** and rejects ambiguous framing: the HTTP/1.1 parser (hyper)
@@ -25,4 +25,4 @@ only been run as short smoke tests (`fuzz/`).
   the workspace for this reason (ADR 0020).
 * Presigned storage URLs and OIDC bindings are bearer credentials: keep them short-lived and out of logs.
 * `Cargo.lock` lists a few packages that are never compiled (`libsqlite3-sys`, `rsa` via `sqlx-mysql`, `sqlx-sqlite`, `sqlx-mysql`). Lockfile scanners will flag RUSTSEC-2026-0459 and similar; `cargo deny` and `cargo tree --all-features` show they are absent from every build.
-* Login endpoints (password and OIDC `begin()`) need external rate limiting; the framework does not provide it.
+* Put a `RateLimiter` (`steelwake-auth`) on login endpoints (password and OIDC `begin()`). It counts per process: with several instances, limit at the proxy as well.
