@@ -27,7 +27,7 @@ The minimum supported Rust version (1.85 for the libraries, 1.88 for the CLI) ca
 |---|---|
 | A security audit by a person or company outside the project | not done |
 | A real service running on Steelwake for weeks, with its problems written down | not done |
-| A minor release without breaking changes, then 1.0 | not done |
+| A minor release without breaking changes, then 1.0 | 0.2.0 had none; 1.0 is not done |
 | A long fuzzing campaign (hours per target, repeated) | see [verification status](verification-status.md) |
 | Amazon S3 and a production OpenID Connect provider tested | not done |
 

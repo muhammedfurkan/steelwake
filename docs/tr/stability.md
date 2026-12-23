@@ -27,7 +27,7 @@ Desteklenen en düşük Rust sürümü (kütüphaneler için 1.85, CLI için 1.8
 |---|---|
 | Proje dışından bir kişi veya şirketin yaptığı güvenlik denetimi | yapılmadı |
 | Haftalarca Steelwake üzerinde çalışan gerçek bir servis ve yazıya dökülmüş sorunları | yapılmadı |
-| Kırıcı değişiklik içermeyen bir minor sürüm, ardından 1.0 | yapılmadı |
+| Kırıcı değişiklik içermeyen bir minor sürüm, ardından 1.0 | 0.2.0 kırıcı değişiklik içermedi; 1.0 yapılmadı |
 | Uzun bir fuzzing çalışması (hedef başına saatler, tekrarlanarak) | bkz. [doğrulama durumu](../verification-status.html) |
 | Amazon S3 ve production'daki bir OpenID Connect sağlayıcısıyla test | yapılmadı |
 

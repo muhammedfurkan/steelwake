@@ -4,7 +4,7 @@ Durum sözcükleri: **verified** (doğrulandı) = çalıştırılmış otomatik 
 yollar doğrulandı, eksik açıkça belirtildi; **not provided** (sağlanmıyor). "Neyle doğrulandı" sütunu, testlerin konuştuğu gerçek şeyi belirtir. Her şey
 **macOS'ta (Apple M2 Pro, arm64) ve test kapısı (gate) için bir Linux aarch64 Docker VM'inde, yalnızca loopback üzerinden** çalıştırıldı; `.github/` içindeki CI iş akışları GitHub'da çalışır (Linux, macOS ve Windows; Windows işi yalnızca dış servis
 gerektirmeyen crate'leri kapsar) ve Windows yerelde hiç çalıştırılmadı. MSRV 1.85, `cargo +1.85.0 check --workspace --lib --locked --exclude steelwake-cli` ile denetlenir (CLI, MSRV
-job'ından hariçtir). 0.1.0'dan 0.1.3'e kadar tüm sürümler crates.io'da yayımlandı ve `v0.1.0` ile `v0.1.3` arasındaki etiketlerle işaretlendi.
+job'ından hariçtir). 0.1.0'dan 0.1.3'e kadar olan sürümler ve 0.2.0 crates.io'da yayımlandı ve etiketlendi (`v0.1.0` ile `v0.1.3` arası, `v0.2.0`).
 
 ## Çekirdek (`steelwake`, `steelwake-core`)
 | Yetenek | Durum | Neyle doğrulandı / notlar |
