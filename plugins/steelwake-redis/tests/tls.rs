@@ -50,7 +50,9 @@ fn config(server: &TestRedis) -> RedisConfig {
 fn config_for(url: String) -> RedisConfig {
     let mut config = RedisConfig::new(url, "tls-test", FailurePolicy::FailClosed);
     config.operation_timeout_ms = 500;
-    config.connect_timeout_ms = 2_000;
+    // Generous on purpose: for every TLS connection the redis crate loads the system trust store, even when a CA file is
+    // given. On macOS that takes about 0.2 s and concurrent loads queue up, so on a busy machine 2 s was not enough.
+    config.connect_timeout_ms = 20_000;
     config.reconnect_min_delay_ms = 20;
     config.reconnect_max_delay_ms = 100;
     config

@@ -55,7 +55,8 @@ pub struct RedisConfig {
     /// TTL used by [`crate::Redis::set_default`] (1 ms – 30 days).
     #[serde(default = "default_ttl_ms")]
     pub default_ttl_ms: u64,
-    /// How long the initial connection attempt (and each reconnect attempt) may take.
+    /// How long the initial connection attempt (and each reconnect attempt) may take. With TLS this includes loading the
+    /// system trust store, which the `redis` crate does for every connection, also when `tls_ca_file` is set (about 0.2 s on macOS).
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
     /// Upper bound for every cache operation, including waiting for a reconnect.
