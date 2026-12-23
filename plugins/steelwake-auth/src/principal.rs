@@ -23,6 +23,8 @@ pub struct Principal {
     pub token_id: Option<String>,
     /// The verified issuer.
     pub issuer: String,
+    /// The token's `iat` claim (seconds since the Unix epoch), if present.
+    pub issued_at: Option<u64>,
     /// Expiry as seconds since the Unix epoch.
     pub expires_at: u64,
 }
@@ -36,6 +38,7 @@ impl Principal {
             scopes: BTreeSet::new(),
             token_id: None,
             issuer: String::new(),
+            issued_at: None,
             expires_at: u64::MAX,
         }
     }

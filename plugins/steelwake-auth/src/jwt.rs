@@ -27,7 +27,8 @@ use crate::principal::{Principal, valid_label};
 
 /// Longest accepted compact token.
 pub const MAX_TOKEN_BYTES: usize = 8 * 1024;
-const MAX_LEEWAY_SECS: u64 = 120;
+pub(crate) const MAX_LEEWAY_SECS: u64 = 120;
+pub(crate) const MAX_LIFETIME_SECS: u64 = 30 * 86_400;
 const MAX_ROLES: usize = 64;
 
 /// The signature algorithms this crate will verify or issue. `none` does not exist here.
@@ -302,7 +303,7 @@ impl JwtConfig {
         if self.leeway_secs > MAX_LEEWAY_SECS {
             bad("leeway_secs", "range", "must be at most 120");
         }
-        if !(1..=30 * 86_400).contains(&self.max_token_lifetime_secs) {
+        if !(1..=MAX_LIFETIME_SECS).contains(&self.max_token_lifetime_secs) {
             bad(
                 "max_token_lifetime_secs",
                 "range",
@@ -382,7 +383,7 @@ struct Claims {
     scope: Option<String>,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -547,6 +548,7 @@ fn build_principal(claims: Claims, issuer: &str) -> std::result::Result<Principa
     principal.scopes = scopes;
     principal.token_id = claims.jti;
     principal.issuer = issuer.to_owned();
+    principal.issued_at = claims.iat;
     principal.expires_at = claims.exp;
     Ok(principal)
 }
@@ -703,7 +705,7 @@ impl JwtIssuer {
             || audiences.iter().any(|a| a.is_empty())
             || default_ttl.is_zero()
             || default_ttl > max_ttl
-            || max_ttl > Duration::from_secs(30 * 86_400);
+            || max_ttl > Duration::from_secs(MAX_LIFETIME_SECS);
         if bad {
             return Err(invalid_key(
                 "an issuer needs a non-empty issuer and audience, and 0 < default_ttl <= max_ttl <= 30 days",

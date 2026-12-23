@@ -10,6 +10,8 @@ Authentication and authorization for Steelwake: JWT, deny-by-default RBAC, Argon
 * `JwtVerifier` / `JwtIssuer`: separate verification and issuance, exact issuer and audience, bounded clock skew and lifetime.
 * `Principal` extractor and deny-by-default `require` / `public` access rules.
 * `Passwords`: Argon2id with bounded cost, concurrency and input size.
+* `RateLimiter`: opt-in limits per client address, per caller or per any key; bounded, per process.
+* `install_with_revocations` with `RevocationList`, or your own shared store: refuse a token before it expires.
 * `CorsLayer`, `ProxyLayer` (trusted proxies) and `CsrfLayer`, plus safe-default `SetCookie`.
 
 ## Usage
