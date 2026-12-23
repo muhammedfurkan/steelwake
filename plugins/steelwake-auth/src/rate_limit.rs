@@ -238,6 +238,34 @@ impl RateLimiter {
     }
 }
 
+/// Access with an explicit clock for `fuzz/fuzz_targets/rate_limit.rs`. `cargo fuzz` sets `cfg(fuzzing)`; no other build has this.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+#[allow(missing_docs, clippy::missing_errors_doc)]
+impl RateLimiter {
+    pub fn fuzz_custom(&self, key: &str, now: u64) -> std::result::Result<(), u64> {
+        self.take_at(&Key::Custom(key), now)
+    }
+
+    pub fn fuzz_subject(
+        &self,
+        issuer: &str,
+        subject: &str,
+        now: u64,
+    ) -> std::result::Result<(), u64> {
+        self.take_at(&Key::Subject(issuer, subject), now)
+    }
+
+    pub fn fuzz_client(&self, ip: IpAddr, now: u64) -> std::result::Result<(), u64> {
+        self.take_at(&Key::Client(ip), now)
+    }
+
+    pub fn fuzz_tracked(&self) -> usize {
+        let table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.full_at.len()
+    }
+}
+
 fn client_key(request: &HookRequest) -> Key<'static> {
     let extensions = request.extensions();
     let ip = extensions.get::<ClientInfo>().map(|c| c.ip).or_else(|| {
