@@ -21,7 +21,7 @@
 //! logout. The application owns its own session after `complete` returns (issue it with `steelwake-auth`).
 //!
 //! Known limitations: [`Oidc::begin`] is normally behind a public route, so a client that sends about 17 requests per second can
-//! keep `max_pending` full and real sign-ins then get `SWKOI-005`; **rate-limit the login-start route outside this crate**.
+//! keep `max_pending` full and real sign-ins then get `SWKOI-005`; **rate-limit the login-start route** (`steelwake_auth::RateLimiter`, or at the proxy).
 //! Discovery and the JWKS fetch hold a lock across the network request and there is no stale-on-error: while the provider is slow
 //! or unreachable, sign-ins wait and then fail. A fetched JWKS is trusted for `jwks_max_age_secs` (default 1 hour) and dropped
 //! when rediscovery reports another `jwks_uri`.

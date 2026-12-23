@@ -5,19 +5,24 @@
 //! * [`Principal`]: the typed caller (extractor). Ownership checks stay in the application.
 //! * [`install`] + [`require`] / [`public`]: root hooks that authenticate and **deny by default** any route whose
 //!   scope declares no access rule; [`Access`] states roles and scopes.
+//! * [`install_with_revocations`] + [`RevocationList`]: refuse a token before it expires, by token or by subject.
+//! * [`RateLimiter`]: a bounded in-process rate limit per client address, per caller or per any key.
 //! * [`Passwords`]: Argon2id with bounded cost, concurrency and input size.
 //! * [`CorsLayer`], [`ProxyLayer`], [`CsrfLayer`]: HTTP policy as [`App::outer_layer`](steelwake_core::App::outer_layer)s, and
 //!   [`SetCookie`] with safe defaults.
 //!
 //! There is no custom cryptography here: signatures come from `jsonwebtoken` (ring), password hashing from `argon2`.
-//! Not provided (yet): OAuth/OIDC, token revocation lists, refresh-token storage, rate limiting.
+//! Not provided: an OAuth server, refresh-token storage, rate limits or revocations shared between instances
+//! (`steelwake-oidc` signs users in with an `OpenID` Connect provider).
 //!
 //! Known limitations (see `docs/threat-model.md`):
-//! * **Rate limiting is yours.** Password hashing runs behind one process-wide gate ([`PasswordConfig::max_concurrent`],
+//! * **No route is rate limited until you say so.** Password hashing runs behind one process-wide gate ([`PasswordConfig::max_concurrent`],
 //!   [`PasswordConfig::queue_timeout_ms`]); sustained login attempts can make [`Passwords::hash`] and [`Passwords::verify`]
-//!   answer `503` for every caller, registration included. Limit login and registration routes at the proxy or in the application.
-//! * **No token-type separation, no revocation.** [`JwtIssuer`] sets no `typ`; a token is valid wherever its issuer and audience
-//!   are accepted, until `exp`. Use a separate key or audience per token purpose.
+//!   answer `503` for every caller, registration included. Put a [`RateLimiter`] on login and registration routes; with several instances also limit at the proxy.
+//! * **No token-type separation.** [`JwtIssuer`] sets no `typ`; a token is valid wherever its issuer and audience
+//!   are accepted. Use a separate key or audience per token purpose.
+//! * **No revocation with plain [`install`]:** a token stays valid until `exp`. Open WebSocket and SSE sessions are not closed
+//!   when their token is revoked; the check runs once per request.
 //! * [`CsrfLayer`] checks only unsafe requests that carry cookies (by default).
 //!
 //! **Keep a regression test that sends a request through the HTTP/1 fast path.** Deny-by-default relies on [`install`]
@@ -35,7 +40,9 @@ mod password;
 mod pem;
 mod principal;
 mod proxy;
+mod rate_limit;
 mod rbac;
+mod revocation;
 
 pub use cookie::{SameSite, SetCookie};
 pub use cors::{CorsConfig, CorsLayer, CorsService};
@@ -47,7 +54,11 @@ pub use jwt::{
 pub use password::{PasswordConfig, Passwords};
 pub use principal::Principal;
 pub use proxy::{ClientInfo, ProxyLayer, ProxyService, TrustedProxies};
+pub use rate_limit::{RateLimitConfig, RateLimiter};
 pub use rbac::{Access, TokenSource, authenticate, deny_undeclared, public, require};
+pub use revocation::{
+    RevocationList, Revocations, authenticate_with_revocations, install_with_revocations,
+};
 
 use std::sync::Arc;
 

@@ -239,21 +239,28 @@ pub fn authenticate(
     source: TokenSource,
 ) -> impl Fn(HookRequest) -> Ready<Result<Flow>> + Send + Sync + 'static {
     move |mut request: HookRequest| {
-        let outcome = credential(request.headers(), &source).and_then(|token| match token {
-            None => Ok(None),
-            Some(token) => match verifier.verify(&token) {
-                Ok(principal) => Ok(Some(principal)),
-                Err(reason) => {
-                    tracing::debug!(target: "steelwake_auth", reason = reason.label(), "token rejected");
-                    Err(AppError::unauthorized(CHALLENGE_INVALID_TOKEN))
+        ready(
+            verified_principal(&verifier, &source, &request).and_then(|principal| {
+                if let Some(principal) = principal {
+                    request.extensions_mut().insert(principal);
                 }
-            },
-        });
-        ready(outcome.and_then(|principal| {
-            if let Some(principal) = principal {
-                request.extensions_mut().insert(principal);
-            }
-            request.proceed()
-        }))
+                request.proceed()
+            }),
+        )
     }
+}
+
+/// The principal of the presented token; `Ok(None)` without credentials, `401` for bad ones.
+pub(crate) fn verified_principal(
+    verifier: &JwtVerifier,
+    source: &TokenSource,
+    request: &HookRequest,
+) -> Result<Option<Principal>> {
+    let Some(token) = credential(request.headers(), source)? else {
+        return Ok(None);
+    };
+    verifier.verify(&token).map(Some).map_err(|reason| {
+        tracing::debug!(target: "steelwake_auth", reason = reason.label(), "token rejected");
+        AppError::unauthorized(CHALLENGE_INVALID_TOKEN)
+    })
 }
