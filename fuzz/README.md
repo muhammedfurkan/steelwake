@@ -11,5 +11,5 @@ cargo +nightly fuzz run jwt_verify   -- -max_total_time=120   # JWT verification
 cargo +nightly fuzz run storage_key  -- -max_total_time=120   # storage key validation
 ```
 
-`corpus/` holds a small set of seed inputs per target (libFuzzer grows it while fuzzing; do not commit the grown corpus). Short smoke runs (one to two minutes per target) found no crash; that is **not** a fuzzing campaign.
+`corpus/` holds a small set of seed inputs per target (libFuzzer grows it while fuzzing; do not commit the grown corpus). The longest run so far was one hour per target (2026-12-23, about 238 million runs in total, no crash); that is **not** a repeated fuzzing campaign.
 Crashing inputs would appear under `fuzz/artifacts/`; none has been found so far.

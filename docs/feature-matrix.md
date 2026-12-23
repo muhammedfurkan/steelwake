@@ -51,5 +51,6 @@ from the MSRV job). Versions 0.1.0 to 0.1.3 are published on crates.io and tagge
 | macOS arm64, Rust 1.99.1 | verified (everything above) |
 | MSRV 1.85 | library check only (`--lib`, CLI excluded) |
 | Linux aarch64 (Docker) | all gate steps PASS, 534 tests passed (after fixing a process-group kill defect in the MCP sandbox) |
+| Linux x86_64 (Ubuntu 26.04 server) | all gate steps PASS, 701 tests passed, 4 ignored (2026-12-23) |
 | Windows | **CI only** (a Windows CI job runs the crates that need no external service; never run locally). Known gap by construction: the MCP `--allow-exec` sandbox kills the whole process group only on Unix (`#[cfg(unix)]`); on Windows a cancelled or timed-out command kills `cargo` but not necessarily the test binary it started |
 | Minimal-feature builds | verified (`cargo test -p steelwake --no-default-features`, core minimal) |
