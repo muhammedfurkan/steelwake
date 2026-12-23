@@ -47,6 +47,8 @@ The opt-in suite `plugins/steelwake-storage/tests/external_s3.rs` ran against Ru
 ## Addendum (2026-12-23)
 `scripts/external-s3.sh` now runs the test on the host (Docker and `rclone` are enough) and has two more services and a mode for Amazon S3.
 * **RustFS, SeaweedFS, Garage and Versity S3 Gateway:** all asserted checks passed, and each refused a signed upload whose body differed from the signed SHA-256.
+* **Cloudflare R2**, the real service over the internet (an empty test bucket, one run): all asserted checks passed, it refused the signed upload with different content, and the
+  bucket was empty afterwards.
 * **LocalStack 4.14.0** is an emulator, not a storage service. The run passed with two differences: it accepts any secret on requests that are not signed URLs, and
   after it refuses an upload with a wrong checksum the object stored before can no longer be read (reproduced with `curl`, so not caused by the adapter).
 * **Amazon S3:** with an invented key and bucket, both address styles reached the service over TLS and the refusal became `SWKST-003`. Storing, reading, multipart and signed
