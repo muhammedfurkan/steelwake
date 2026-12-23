@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 
 ### Added
 - libFuzzer targets for the rate limiter and the revocation list (`fuzz/`), each compared with a simple model.
+- `scripts/external-s3.sh`: conformance runs against Versity S3 Gateway and LocalStack, and `aws` and `r2` for Amazon S3 and Cloudflare R2 with your own bucket.
 
 ### Documentation
 - `RevocationList::revoke_subject`: a token without an `iat` claim that expires more than 30 days after the revocation can be accepted again once a

@@ -43,3 +43,11 @@ Both wrappers choose ports so that no port is handed out twice per process and t
 
 ## Addendum (2026-11-26)
 The opt-in suite `plugins/steelwake-storage/tests/external_s3.rs` ran against RustFS, SeaweedFS and Garage in Docker (`scripts/external-s3.sh`); all asserted checks passed and each service refused a signed upload whose body differed from the signed SHA-256. This widens the "rclone only" caveat above to four implementations; Amazon S3, R2 and MinIO (no longer distributed as community images) are still untested.
+
+## Addendum (2026-12-23)
+`scripts/external-s3.sh` now runs the test on the host (Docker and `rclone` are enough) and has two more services and a mode for Amazon S3.
+* **RustFS, SeaweedFS, Garage and Versity S3 Gateway:** all asserted checks passed, and each refused a signed upload whose body differed from the signed SHA-256.
+* **LocalStack 4.14.0** is an emulator, not a storage service. The run passed with two differences: it accepts any secret on requests that are not signed URLs, and
+  after it refuses an upload with a wrong checksum the object stored before can no longer be read (reproduced with `curl`, so not caused by the adapter).
+* **Amazon S3:** with an invented key and bucket, both address styles reached the service over TLS and the refusal became `SWKST-003`. Storing, reading, multipart and signed
+  URLs there are **untested**: that needs an account (`scripts/external-s3.sh aws`).
