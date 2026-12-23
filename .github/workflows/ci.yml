@@ -100,6 +100,18 @@ jobs:
       # Dev-only tools (trybuild) may need a newer compiler; MSRV covers the shipped libraries.
       - run: cargo check -p steelwake-core -p steelwake -p steelwake-testing --lib --locked
 
+  semver:
+    name: public API against the latest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # docs/stability.md promises that patch releases do not break the public API.
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          rust-toolchain: manual
+          exclude: steelwake-cli
+
   supply-chain:
     name: cargo-deny
     runs-on: ubuntu-latest
