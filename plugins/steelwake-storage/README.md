@@ -2,7 +2,7 @@
 
 S3-compatible object storage for Steelwake: validated keys, bounded retries and capped presigned URLs.
 
-> **Status: 0.1 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
+> **Status: 0.2 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
 > No human or third-party security audit has taken place ([SECURITY.md](https://github.com/muhammedfurkan/steelwake/blob/main/SECURITY.md)).
 
 ## What it provides
@@ -16,7 +16,7 @@ S3-compatible object storage for Steelwake: validated keys, bounded retries and 
 
 ```toml
 [dependencies]
-steelwake-storage = "0.1"
+steelwake-storage = "0.2"
 ```
 
 This crate is a part of [Steelwake](https://crates.io/crates/steelwake); start with the facade crate and the

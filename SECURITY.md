@@ -1,6 +1,6 @@
 # Security policy
 
-Steelwake is a **0.1.x developer preview**. This policy describes how reports are handled; only the latest 0.1.x release receives fixes.
+Steelwake is a **0.2.x developer preview**. This policy describes how reports are handled; only the latest 0.2.x release receives fixes.
 
 ## Reporting a vulnerability
 Please do not open a public issue for a vulnerability. Use GitHub's **private vulnerability reporting** on this repository
@@ -8,7 +8,7 @@ Please do not open a public issue for a vulnerability. Use GitHub's **private vu
 The maintainers aim to acknowledge a report within a few working days, agree a disclosure timeline with you and credit you if you wish.
 
 ## Supported versions
-The latest 0.1.x release. Once 1.0 exists, the latest minor release (and the previous one while it is inside its deprecation window)
+The latest 0.2.x release. Once 1.0 exists, the latest minor release (and the previous one while it is inside its deprecation window)
 receives security fixes.
 
 ## What has and has not been reviewed

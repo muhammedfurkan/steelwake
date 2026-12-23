@@ -2,7 +2,7 @@
 
 Derive macros for Steelwake: `#[derive(Schema)]` and `#[derive(Validate)]`.
 
-> **Status: 0.1 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
+> **Status: 0.2 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
 > No human or third-party security audit has taken place ([SECURITY.md](https://github.com/muhammedfurkan/steelwake/blob/main/SECURITY.md)).
 
 ## What it provides
@@ -18,7 +18,7 @@ which the generated code refers to (`::steelwake`).
 
 ```toml
 [dependencies]
-steelwake-macros = "0.1"
+steelwake-macros = "0.2"
 ```
 
 This crate is a part of [Steelwake](https://crates.io/crates/steelwake); start with the facade crate and the

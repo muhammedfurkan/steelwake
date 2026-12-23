@@ -47,7 +47,8 @@ let _running = app.build().await?;
 ## Adapter'lar
 
 Adapter'lar provider kaydeden ayrı crate'lerdir: `steelwake-postgres`, `steelwake-redis`, `steelwake-auth`, `steelwake-realtime`
-(WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Her birinin bir `install(app, config)`
-fonksiyonu vardır ve her biri yapılandırmasını doğrular. PostgreSQL ve Redis **`build` sırasında bağlanır**; böylece ulaşılamayan bir sunucu
+(WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Her biri
+yapılandırmasını doğrular ve provider'larını kaydeden bir `install` fonksiyonu sunar; parametreler adapter'a göre değişir (`steelwake-telemetry` için bu bir
+metottur: `Telemetry::install`), bu yüzden crate'in dokümantasyonuna bakın. PostgreSQL ve Redis **`build` sırasında bağlanır**; böylece ulaşılamayan bir sunucu
 ilk isteği değil, başlangıcı durdurur (`SWK-E009`).
 Hangisinin hangi gerçek servise karşı doğrulandığı için `../feature-matrix.md` dosyasına bakın.
