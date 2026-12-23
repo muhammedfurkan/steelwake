@@ -182,7 +182,7 @@ impl Redis {
             ConnectionManager::new_with_config(client.clone(), manager_config),
         )
         .await
-        .map_err(|_| failed())?
+        .map_err(|elapsed| failed().with_source(elapsed))?
         .map_err(|e| failed().with_source(e))?;
         Ok(Self {
             manager: RwLock::new(Some(manager)),
