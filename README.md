@@ -11,7 +11,7 @@ running it.
 ![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-orange.svg)
 ![status: developer preview](https://img.shields.io/badge/status-developer%20preview-yellow.svg)
 
-> **Status: 0.1 developer preview. Experimental and not production-ready: the API can change between 0.x releases.**
+> **Status: 0.2 developer preview. Experimental and not production-ready: the API can change between 0.x releases.**
 > The name has had a desk review only, not legal trademark clearance. The code was read by four independent AI review sessions
 > (all findings fixed); no human or third-party security audit has taken place ([SECURITY.md](SECURITY.md)).
 > What was verified, on which platform and against which real service, is listed in [Verification](#verification).

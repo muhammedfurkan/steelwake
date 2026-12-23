@@ -1,6 +1,6 @@
 # Başlangıç
 
-> Steelwake **0.1 developer preview'dır, production framework'ü değildir**: API 0.x sürümleri arasında değişebilir, ad için yalnızca masa başı bir inceleme yapıldı ([ADR 0026](../../adr/0026-rename-to-steelwake.html)) ve hiçbir insan ya da üçüncü taraf güvenlik denetimi yapılmadı ([tehdit modeli](../threat-model.md)).
+> Steelwake **0.2 developer preview'dır, production framework'ü değildir**: API 0.x sürümleri arasında değişebilir, ad için yalnızca masa başı bir inceleme yapıldı ([ADR 0026](../../adr/0026-rename-to-steelwake.html)) ve hiçbir insan ya da üçüncü taraf güvenlik denetimi yapılmadı ([tehdit modeli](../threat-model.md)).
 
 ## İlk servis
 

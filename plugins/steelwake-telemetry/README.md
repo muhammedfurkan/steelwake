@@ -2,7 +2,7 @@
 
 Observability for Steelwake: request spans, bounded-cardinality metrics, liveness and readiness endpoints.
 
-> **Status: 0.1 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
+> **Status: 0.2 developer preview.** Experimental and not production-ready; the API can change between 0.x releases.
 > No human or third-party security audit has taken place ([SECURITY.md](https://github.com/muhammedfurkan/steelwake/blob/main/SECURITY.md)).
 
 ## What it provides
@@ -15,7 +15,7 @@ Observability for Steelwake: request spans, bounded-cardinality metrics, livenes
 
 ```toml
 [dependencies]
-steelwake-telemetry = "0.1"
+steelwake-telemetry = "0.2"
 ```
 
 This crate is a part of [Steelwake](https://crates.io/crates/steelwake); start with the facade crate and the

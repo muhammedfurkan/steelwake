@@ -1136,7 +1136,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "steelwake"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "http 1.5.0",
  "steelwake-core",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "steelwake-core"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "email_address",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "steelwake-macros"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",

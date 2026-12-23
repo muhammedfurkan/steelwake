@@ -47,7 +47,8 @@ let _running = app.build().await?;
 ## Adapters
 
 Adapters are separate crates that register providers: `steelwake-postgres`, `steelwake-redis`, `steelwake-auth`, `steelwake-realtime`
-(WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Each has an `install(app, config)`
-function and validates its configuration. PostgreSQL and Redis **connect during `build`**, so an unreachable server stops the start
+(WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Each validates its
+configuration and has an `install` function that registers its providers; the arguments differ per adapter (`steelwake-telemetry` has a method,
+`Telemetry::install`), so check the crate's documentation. PostgreSQL and Redis **connect during `build`**, so an unreachable server stops the start
 (`SWK-E009`) instead of failing the first request. See
 `../feature-matrix.md` for what was verified against which real service.

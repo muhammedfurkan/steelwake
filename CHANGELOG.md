@@ -4,7 +4,15 @@ All notable changes are recorded here. Steelwake is a **0.x developer preview**:
 The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
 `docs/verification-status.md`.
 
-## Unreleased
+## 0.2.0 (2026-12-23)
+
+Minor release: opt-in rate limits and token revocation in `steelwake-auth`. No public item was removed or changed. Still a developer
+preview: no human or third-party security audit has taken place.
+
+### Upgrading from 0.1
+- Set every `steelwake*` dependency to `"0.2"`, all of them together: Cargo does not move from `0.1` to `0.2` on its own, and crates of the
+  two versions do not work together. No code change is needed.
+- `steelwake new` from this version creates projects that depend on `0.2`.
 
 ### Added
 - `steelwake-auth`: `RateLimiter` with hooks per client address and per caller, and `check(key)` for any other key. Over the limit the
@@ -17,7 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/); verification
 ### Fixed
 - `steelwake-redis`: a connection attempt that runs into `connect_timeout_ms` now carries the timeout as the error's source.
 - `steelwake-redis` tests: the intermittent TLS failures came from a connect timeout too short for loading the macOS trust store on a busy machine.
-- Guide: it said that adapters make no network call at build time. PostgreSQL and Redis connect during `build`, on purpose.
+- Guide: it said that adapters make no network call at build time. PostgreSQL and Redis connect during `build`, on purpose. It also
+  said that every adapter has `install(app, config)`; the arguments differ per adapter, and `steelwake-telemetry` has `Telemetry::install`.
 
 ## 0.1.3 (2026-12-17)
 

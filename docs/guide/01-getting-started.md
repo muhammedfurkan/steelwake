@@ -1,6 +1,6 @@
 # Getting started
 
-> Steelwake is a **0.1 developer preview, not a production framework**: the API can change between 0.x releases, the name has had only a desk review ([ADR 0026](../adr/0026-rename-to-steelwake.md)), and no human or third-party security audit has taken place ([threat model](../threat-model.md)).
+> Steelwake is a **0.2 developer preview, not a production framework**: the API can change between 0.x releases, the name has had only a desk review ([ADR 0026](../adr/0026-rename-to-steelwake.md)), and no human or third-party security audit has taken place ([threat model](../threat-model.md)).
 
 ## A first service
 
