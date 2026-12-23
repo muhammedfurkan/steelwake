@@ -51,5 +51,6 @@ job'ından hariçtir). 0.1.0'dan 0.1.3'e kadar tüm sürümler crates.io'da yay�
 | macOS arm64, Rust 1.99.1 | verified (yukarıdaki her şey) |
 | MSRV 1.85 | yalnızca kütüphane kontrolü (`--lib`, CLI hariç) |
 | Linux aarch64 (Docker) | tüm gate adımları PASS, 534 test geçti (MCP sandbox'ındaki bir process-group kill hatası düzeltildikten sonra) |
+| Linux x86_64 (Ubuntu 26.04 sunucu) | tüm gate adımları PASS, 701 test geçti, 4 test atlandı (2026-12-23) |
 | Windows | **yalnızca CI** (bir Windows CI job'ı dış servis gerektirmeyen crate'leri çalıştırır; yerelde hiç çalıştırılmadı). Yapısı gereği bilinen eksik: MCP `--allow-exec` sandbox'ı tüm process group'u yalnızca Unix'te öldürür (`#[cfg(unix)]`); Windows'ta iptal edilen veya zaman aşımına uğrayan bir komut `cargo`'yu öldürür ama başlattığı test binary'sini mutlaka öldürmez |
 | Minimal feature build'leri | verified (`cargo test -p steelwake --no-default-features`, minimal çekirdek) |

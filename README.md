@@ -300,10 +300,10 @@ Run on macOS arm64 and, for the test gate, Linux aarch64 (Docker), Rust 1.99.1, 
   builds, `rustdoc`, release build), `cargo deny check` and a library check on the MSRV (1.85) all pass on both platforms.
 * Adapters were tested against real disposable services, not mocks: PostgreSQL 18 (also over TLS), Redis 8, `rclone serve s3`,
   `mailpit` and, once, a real SMTP provider (message accepted); S3 conformance against RustFS, SeaweedFS and Garage; OpenID Connect against Dex.
-* Libraries were also fuzzed with libFuzzer for short smoke runs (HTTP pipeline, JWT verification, storage keys).
+* Libraries were also fuzzed with libFuzzer for one hour per target (HTTP pipeline, JWT verification, storage keys) without a crash.
 
 Not done: Windows is covered only by the CI job for the crates that need no external service; Amazon S3 and a production OpenID
-provider were not tested; there is no independent security review; coverage-guided fuzzing was only run briefly.
+provider were not tested; there is no independent security review; coverage-guided fuzzing ran once, not repeatedly.
 The full list is in [`docs/verification-status.md`](docs/verification-status.md) and [`docs/feature-matrix.md`](docs/feature-matrix.md).
 
 ## Documentation
