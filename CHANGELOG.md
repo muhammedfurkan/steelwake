@@ -4,6 +4,15 @@ All notable changes are recorded here. Steelwake is a **0.x developer preview**:
 The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
 `docs/verification-status.md`.
 
+## Unreleased
+
+### Added
+- libFuzzer targets for the rate limiter and the revocation list (`fuzz/`), each compared with a simple model.
+
+### Documentation
+- `RevocationList::revoke_subject`: a token without an `iat` claim that expires more than 30 days after the revocation can be accepted again once a
+  full list has forgotten the subject. Tokens from `JwtIssuer` always carry `iat`; make sure that any other issuer sets it. Found by the new fuzz target.
+
 ## 0.2.0 (2026-12-23)
 
 Minor release: opt-in rate limits and token revocation in `steelwake-auth`. No public item was removed or changed. Still a developer

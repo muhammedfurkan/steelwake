@@ -88,6 +88,8 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
+# `cargo fuzz` sets `cfg(fuzzing)`; steelwake-auth then exposes its clock to `fuzz/`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 rust_2018_idioms = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]

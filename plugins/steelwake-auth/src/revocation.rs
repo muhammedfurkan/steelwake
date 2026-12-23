@@ -37,7 +37,8 @@ struct Entries {
 ///
 /// * **Other instances do not see them and a restart forgets them.** Implement [`Revocations`] over a shared store when
 ///   either matters.
-/// * An entry is dropped once every token it could match has expired.
+/// * An entry is dropped once every token it could match has expired. The exception is a token without an `iat` claim, see
+///   [`RevocationList::revoke_subject`].
 /// * A full list refuses new revocations with `503` instead of forgetting old ones: handle that error, do not ignore it.
 #[derive(Debug)]
 pub struct RevocationList {
@@ -86,6 +87,10 @@ impl RevocationList {
     /// claim counts as issued before now. Times have a resolution of one second, so a token issued in this same second is
     /// revoked too. If another service issues the tokens and its clock is ahead,
     /// a token it issued just before the revocation can carry a later `iat` and survive. This does not stop the subject from obtaining a new token.
+    ///
+    /// When the list needs room it forgets a subject 30 days (the longest token lifetime) plus clock skew after the revocation.
+    /// A token without `iat` whose `exp` lies beyond that is refused as too long-lived until then, and accepted afterwards. Tokens
+    /// from [`crate::JwtIssuer`] always carry `iat`; make sure that any other issuer sets it too.
     ///
     /// # Errors
     /// `503` if the list is full.
@@ -149,6 +154,29 @@ impl RevocationList {
                 .subjects
                 .get(&principal.subject)
                 .is_some_and(|cutoff| principal.issued_at.is_none_or(|iat| iat <= *cutoff))
+    }
+}
+
+/// Access with an explicit clock for `fuzz/fuzz_targets/revocation.rs`. `cargo fuzz` sets `cfg(fuzzing)`; no other build has this.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+#[allow(missing_docs, clippy::missing_errors_doc)]
+impl RevocationList {
+    pub fn fuzz_revoke_token(&self, token_id: &str, expires_at: u64, now: u64) -> Result<()> {
+        self.revoke_token_at(token_id, expires_at, now)
+    }
+
+    pub fn fuzz_revoke_subject(&self, subject: &str, now: u64) -> Result<()> {
+        self.revoke_subject_at(subject, now)
+    }
+
+    pub fn fuzz_contains(&self, principal: &Principal) -> bool {
+        self.contains(principal)
+    }
+
+    pub fn fuzz_len(&self) -> usize {
+        let entries = self.lock();
+        entries.tokens.len() + entries.subjects.len()
     }
 }
 

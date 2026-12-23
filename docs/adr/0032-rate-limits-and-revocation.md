@@ -28,5 +28,8 @@ the password-hashing gate for everyone, a flood of `begin()` calls can fill the 
 ## Consequences
 * No new dependencies and no new error codes.
 * A subject revocation has a resolution of one second: a token issued in the same second is revoked too. A token from an issuer whose clock is ahead can carry a later `iat` and survive.
+* A full `RevocationList` forgets a subject 30 days (the longest token lifetime) plus clock skew after the revocation. A token **without `iat`** whose `exp` lies beyond that is
+  refused as too long-lived until then and accepted afterwards. `JwtIssuer` always writes `iat`; another issuer must do so too. The `revocation` fuzz target found this; it is
+  documented rather than fixed, because keeping such entries forever would let the list fill up for good.
 * The check runs once per request. Open WebSocket and SSE sessions are not closed when their token is revoked; `max_lifetime_ms` bounds them.
 * Not provided: shared rate limits, a ready-made Redis or PostgreSQL `Revocations`, refresh tokens.
