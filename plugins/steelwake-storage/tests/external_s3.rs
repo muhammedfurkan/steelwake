@@ -1,10 +1,12 @@
 //! The adapter against an S3-compatible service *other than* `rclone serve s3`, started by the person running the test
-//! (see `scripts/external-s3.sh`: `SeaweedFS` and Garage in Docker). Opt-in: the test is `#[ignore]`d, so it shows up as
+//! (see `scripts/external-s3.sh`: several in Docker, or Amazon S3 and Cloudflare R2 with your own bucket). Opt-in: the test is `#[ignore]`d, so it shows up as
 //! ignored (never as passed) unless run with `--ignored`, and then it **fails** when the variables are missing.
 //!
-//! Variables: `STEELWAKE_EXTERNAL_S3_ENDPOINT` (loopback `http://127.0.0.1:PORT`), `STEELWAKE_EXTERNAL_S3_BUCKET` (must exist),
+//! Variables: `STEELWAKE_EXTERNAL_S3_ENDPOINT` (loopback `http://127.0.0.1:PORT`, an `https://` URL, or `aws` for Amazon S3), `STEELWAKE_EXTERNAL_S3_BUCKET` (must exist),
 //! `STEELWAKE_EXTERNAL_S3_ACCESS_KEY`, `STEELWAKE_EXTERNAL_S3_SECRET_KEY`, optional `STEELWAKE_EXTERNAL_S3_REGION` and
-//! `STEELWAKE_EXTERNAL_S3_LABEL` (printed in the report).
+//! `STEELWAKE_EXTERNAL_S3_LABEL` (printed in the report), `STEELWAKE_EXTERNAL_S3_PATH_STYLE` (`false`: bucket in the host name) and
+//! `STEELWAKE_EXTERNAL_S3_EMULATOR` (set for a development emulator: a wrong secret that is accepted and an object that a refused
+//! upload made unreadable are reported as differences instead of failing the run).
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -37,13 +39,18 @@ fn config(secret_override: Option<&str>) -> StorageConfig {
         var("STEELWAKE_EXTERNAL_S3_BUCKET"),
         var("STEELWAKE_EXTERNAL_S3_ACCESS_KEY"),
         secret_override.map_or_else(|| var("STEELWAKE_EXTERNAL_S3_SECRET_KEY"), str::to_owned),
-    )
-    .with_endpoint(var("STEELWAKE_EXTERNAL_S3_ENDPOINT"));
+    );
+    let endpoint = var("STEELWAKE_EXTERNAL_S3_ENDPOINT");
+    if endpoint != "aws" {
+        config = config.with_endpoint(endpoint);
+    }
+    config.path_style =
+        std::env::var("STEELWAKE_EXTERNAL_S3_PATH_STYLE").map_or(true, |v| v != "false");
     if let Ok(region) = std::env::var("STEELWAKE_EXTERNAL_S3_REGION") {
         config.region = region;
     }
-    config.connect_timeout_ms = 2_000;
-    config.request_timeout_ms = 30_000;
+    config.connect_timeout_ms = 5_000;
+    config.request_timeout_ms = 120_000;
     config.max_retries = 1;
     config.retry_timeout_ms = 5_000;
     config
@@ -58,6 +65,7 @@ fn config(secret_override: Option<&str>) -> StorageConfig {
 async fn conformance_against_an_external_s3_service() {
     let label = std::env::var("STEELWAKE_EXTERNAL_S3_LABEL").unwrap_or_else(|_| "external".into());
     let store = Storage::connect(&config(None)).unwrap();
+    let emulator = std::env::var_os("STEELWAKE_EXTERNAL_S3_EMULATOR").is_some();
     let mut findings: Vec<String> = Vec::new();
     let prefix = format!("conformance-{}", std::process::id());
     let key = |name: &str| format!("{prefix}/{name}");
@@ -178,12 +186,19 @@ async fn conformance_against_an_external_s3_service() {
 
     // Credentials the service refuses surface as the documented 502, not as the service's text.
     let wrong = Storage::connect(&config(Some("definitely-not-the-secret"))).unwrap();
-    let denied = wrong.get(&key("big.bin")).await.expect_err("wrong secret");
-    assert_eq!(
-        (denied.status().as_u16(), denied.code()),
-        (502, "SWKST-003"),
-        "{denied}"
-    );
+    match wrong.get(&key("big.bin")).await {
+        Ok(_) if emulator => {
+            findings.push(format!(
+                "DIFFERENCE: {label} does not verify request signatures; a wrong secret was accepted"
+            ));
+        }
+        Ok(_) => panic!("{label} accepted a wrong secret"),
+        Err(denied) => assert_eq!(
+            (denied.status().as_u16(), denied.code()),
+            (502, "SWKST-003"),
+            "{denied}"
+        ),
+    }
 
     // Signed download: works while valid, the URL redacts itself in Debug.
     let http = reqwest::Client::new();
@@ -237,19 +252,21 @@ async fn conformance_against_an_external_s3_service() {
         request = request.header(name, value);
     }
     let status = request.send().await.unwrap().status();
-    let stored = store
-        .get(&key("signed.bin"))
-        .await
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    if status.is_success() && stored.as_ref() == other.as_slice() {
-        findings.push(format!(
-            "DIFFERENCE: {label} accepted a signed upload whose body did not match the signed SHA-256 (status {status}); the checksum binding is not enforced by this service"
-        ));
-    } else {
-        findings.push(format!("{label} refused a signed upload with different content (status {status}); stored content unchanged: {}", stored.as_ref() == body.as_slice()));
+    let stored = store.get(&key("signed.bin")).await.unwrap().bytes().await;
+    match stored {
+        Ok(stored) if status.is_success() && stored.as_ref() == other.as_slice() => {
+            findings.push(format!(
+                "DIFFERENCE: {label} accepted a signed upload whose body did not match the signed SHA-256 (status {status}); the checksum binding is not enforced by this service"
+            ));
+        }
+        Ok(stored) => findings.push(format!(
+            "{label} refused a signed upload with different content (status {status}); stored content unchanged: {}",
+            stored.as_ref() == body.as_slice()
+        )),
+        Err(error) if emulator && !status.is_success() => findings.push(format!(
+            "DIFFERENCE: {label} refused a signed upload with different content (status {status}) but the stored object can no longer be read ({error})"
+        )),
+        Err(error) => panic!("reading the object after the second upload (status {status}) failed: {error}"),
     }
 
     // Cleanup.
