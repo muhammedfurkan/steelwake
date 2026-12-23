@@ -40,12 +40,14 @@ let _running = app.build().await?;
   alınır; kapanışta izlenen görevler boşalır (veya süre sınırından sonra iptal edilir) ve port serbest bırakılır.
 * **Hook'lar** (`on_request`, `pre_parsing`, yanıt gözlemcileri) belgelenmiş bir sırayla çalışır, akışı kısa devre yapabilir ve yanıtı,
   yarıda kesilen akış yanıtları dahil, tam olarak bir kez görür. Kimlik doğrulama (`steelwake-auth`) hook olarak kurulur ve erişim kuralı
-  bildirmeyen her rotayı **varsayılan olarak reddeder**.
+  bildirmeyen her rotayı **varsayılan olarak reddeder**. Aynı crate'te rate limiting (`RateLimiter`) ve token iptali
+  (`install_with_revocations`) için hook'lar da vardır.
 * **Tower layer'ları** bir modülün rotalarını sarmalayabilir (tüm uygulama için `outer_layer`).
 
 ## Adapter'lar
 
 Adapter'lar provider kaydeden ayrı crate'lerdir: `steelwake-postgres`, `steelwake-redis`, `steelwake-auth`, `steelwake-realtime`
 (WebSocket/SSE), `steelwake-telemetry`, `steelwake-queue`, `steelwake-storage`, `steelwake-email`, `steelwake-oidc`. Her birinin bir `install(app, config)`
-fonksiyonu vardır; her biri yapılandırmasını doğrular, **build sırasında ağ çağrısı yapmaz** ve bir hazırlık (readiness) kontrolü sunar.
+fonksiyonu vardır ve her biri yapılandırmasını doğrular. PostgreSQL ve Redis **`build` sırasında bağlanır**; böylece ulaşılamayan bir sunucu
+ilk isteği değil, başlangıcı durdurur (`SWK-E009`).
 Hangisinin hangi gerçek servise karşı doğrulandığı için `../feature-matrix.md` dosyasına bakın.

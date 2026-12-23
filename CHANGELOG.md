@@ -4,6 +4,21 @@ All notable changes are recorded here. Steelwake is a **0.x developer preview**:
 The format follows [Keep a Changelog](https://keepachangelog.com/); verification evidence is in
 `docs/verification-status.md`.
 
+## Unreleased
+
+### Added
+- `steelwake-auth`: `RateLimiter` with hooks per client address and per caller, and `check(key)` for any other key. Over the limit the
+  answer is `429` `SWK-E160` with `Retry-After`. Opt-in, bounded in memory, counted per process (ADR 0032).
+- `steelwake-auth`: token revocation with `install_with_revocations`, the `Revocations` trait and the in-process `RevocationList` (one token,
+  or every token of a subject). `Principal::issued_at` holds the token's `iat`. Plain `install` is unchanged (ADR 0032).
+- A page on versioning and stability, with what is missing before Steelwake is called production-ready. CI compares the public API of the
+  published crates with their latest release.
+
+### Fixed
+- `steelwake-redis`: a connection attempt that runs into `connect_timeout_ms` now carries the timeout as the error's source.
+- `steelwake-redis` tests: the intermittent TLS failures came from a connect timeout too short for loading the macOS trust store on a busy machine.
+- Guide: it said that adapters make no network call at build time. PostgreSQL and Redis connect during `build`, on purpose.
+
 ## 0.1.3 (2026-12-17)
 
 Patch release: dependency updates for security advisories and a yanked `serde`. Lockfile only; no API changes.

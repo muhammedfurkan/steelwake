@@ -60,6 +60,7 @@ Kıyaslamalar <benchmarks>
 :maxdepth: 2
 
 Özellik matrisi <feature-matrix>
+Sürümleme ve kararlılık <stability>
 Güvenlik politikası <security>
 ```
 

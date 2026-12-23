@@ -34,7 +34,7 @@ job'ından hariçtir). 0.1.0'dan 0.1.3'e kadar tüm sürümler crates.io'da yay�
 |---|---|---|---|
 | `steelwake-postgres` (sqlx, rustls/ring) | verified | gerçek, tek kullanımlık PostgreSQL 18 (TLS üzerinden de), migration'lar, transaction'lar, çökme/yeniden başlatma | pool, sqlx pool'udur; ORM yok |
 | `steelwake-redis` | verified | gerçek, tek kullanımlık Redis (TLS üzerinden de), hata davranışı | cluster desteği yalnızca `redis`'in kendi desteği kadar |
-| `steelwake-auth` (JWT, RBAC, parolalar, CORS, CSRF, güvenilen proxy'ler) | verified | düşmanca testler (alg confusion, süre dolumu, rol reddi, sahte proxy başlıkları) | iptal listesi yok, rate limiting yok, OAuth sunucusu yok |
+| `steelwake-auth` (JWT, RBAC, parolalar, CORS, CSRF, güvenilen proxy'ler, rate limiting, token iptali) | verified | düşmanca testler (alg confusion, süre dolumu, rol reddi, sahte proxy başlıkları, anahtar seli, yanıt vermeyen iptal deposu) | rate limiting ve yerleşik iptal listesi süreç başınadır ve yeniden başlatmada kaybolur; OAuth sunucusu yok |
 | `steelwake-oidc` (relying party, code flow + PKCE) | verified (bir protokol çiftine karşı **ve gerçek bir sağlayıcıya (Dex, mock connector) karşı**) | 24 test + fuzz smoke + mutasyon kontrolleri; Docker'da Dex'e karşı isteğe bağlı oturum açma | production sağlayıcı yok (Google, Entra, Okta, Keycloak); UserInfo/logout/JWE yok; bkz. ADR 0020 |
 | `steelwake-realtime` (WebSocket, SSE) | verified | gerçek soketler: sınırlı kuyruklar, bağlantı kopunca temizlik, TLS | |
 | `steelwake-telemetry` (tracing, health, OTLP) | verified | gerçek bir OTLP alıcısı; maskeleme testleri | |
