@@ -54,7 +54,7 @@ jobs:
         run: cp -R target/doc docs/_build/html/api
       - name: Check internal links and anchors
         run: python3 scripts/check-docs-links.py docs/_build/html docs/_build/html/tr
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
         with:
           path: docs/_build/html
